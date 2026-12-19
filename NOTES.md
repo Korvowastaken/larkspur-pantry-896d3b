@@ -1,7 +1,9 @@
-# Notes (round 4)
-- Fix: illness report on a damaged meal ("I've been throwing up since") was refunded. SAFETY regex (app/logic.mjs) now covers throwing up, nausea, unwell, tummy, poisoning, cramps, doctor, choking etc. (R22 -> hand-off before any money).
-- Added a ctx.read fallback {health_problem: boolean} for complaint texts (spoiled/damaged/missing/ate) when keywords miss an illness or injury.
-- Hand-off = note to kitchen/care, reply, ticket pending (R22, R23). Bare "allergic" is NOT a safety word (swap requests with declared allergens go through R10).
-- Test added in tests/round3.test.mjs (T6 case). Run: node --test tests/*.test.mjs (the directory form fails here).
-- R13: instant check on delivery wall time + complaint_window days, DST-safe. R16/R20 as in round 3 (accounts channel on discrepancies).
+# Notes (round 5)
+- R2 fix: "sour" now counts as spoiled; a chase message ("checking you got my message") with no intent is matched to an earlier ticket on the same order and merged. Re-sent merged ticket stays silent (done:<id> state).
+- R3 fix: findDuplicate returns {merge}, {ambiguous} or null. A same-customer, same-order, earlier ticket of the same issue where either side names no item is ambiguous -> hand-off to customer-care (note lists the related ticket ids, ticket pending, no money, R3).
+- Different issue type, or different named items on the same order, stay distinct complaints and go on to R13-R18.
+- Added "wasn't any X", "none" to the missing keywords.
+- Earlier rounds: safety hand-off R22 (broad regex + ctx.read health fallback), R13 instant check DST-safe, R16/R20 accounts channel on discrepancies.
+- Tests: node --test tests/*.test.mjs (directory form fails here). New: tests/round5.test.mjs.
 - Open: review channel for non-office changes is "customer-care" (guess); policy page shape for meal allergens unseen; discount field shapes guessed.
+- Open: ambiguity only looks at EARLIER tickets (lower id number); a vague later ticket is not compared.

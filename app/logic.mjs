@@ -135,9 +135,9 @@ function keywordIntent(text) {
   if (/\bskip|leave (that|this|the|our|my|next|tuesday'?s?|thursday'?s?|saturday'?s?)?[\w' ]{0,30}\bout\b|(don'?t|do not) (send|deliver|need|want) (us |me )?(the |a |our |my )?(box|delivery)|no box (for|this|next)|(not|won'?t be) (be )?(around|home|in) for/.test(t)) return 'skip';
   if (/(change|update|new|different|correct)\b.{0,30}address|address.{0,30}(change|wrong|update)|\bcome to \d|deliver(ed)? (it |them )?to\b.*(instead|\d)|moved? (house|to)|use (that|this|the new) address/.test(t)) return 'address';
   if (/\bswap|\bswitch\b|\bexchange\b|replace .* with|instead of|\bchange\b.{0,60}\b(to|for|with)\b/.test(t)) return 'swap';
-  if (/spoil|rotten|\boff\b|gone off|went bad|smell|slimy|mould|mold/.test(t)) return 'spoiled';
+  if (/spoil|rotten|\bsour|\boff\b|gone off|went bad|smell|slimy|mould|mold/.test(t)) return 'spoiled';
   if (/damag|broken|crushed|leak|smashed|burst|split open/.test(t)) return 'damaged';
-  if (/missing|\bno \w+|(didn'?t|did not|never|not|wasn'?t|weren'?t|isn'?t|hasn'?t|haven'?t) (get|got|receive|come|arrive|included?|in (my|the|our)|there|find|found)|without|left out|forgot|absent|not in the box|apart from|except for/.test(t)) return 'missing';
+  if (/missing|\bno \w+|(wasn'?t|weren'?t|isn'?t|aren'?t|not|n'?t) (\w+ )?any\b|\bnone\b|(didn'?t|did not|never|not|wasn'?t|weren'?t|isn'?t|hasn'?t|haven'?t) (get|got|receive|come|arrive|included?|in (my|the|our)|there|find|found)|without|left out|forgot|absent|not in the box|apart from|except for/.test(t)) return 'missing';
   return null;
 }
 async function intentOf(ctx, text) {
@@ -180,8 +180,9 @@ async function processTicket(delivery, ctx, id) {
       return handoff(ctx, id, 'safety', 'safety/health concern, no automatic action or compensation', 'R22', 'I am so sorry to hear this. I have passed your message to our customer care and kitchen teams right away and someone will be in touch personally.', orderId);
     }
   }
-  const intent = await intentOf(ctx, text);
-  if (!intent) {
+  let intent = await intentOf(ctx, text);
+  const chasing = !intent && isChase(text);
+  if (!intent && !chasing) {
     return ask(ctx, id, 'clarify', 'Thanks for your message! Could you tell us a little more about what you would like us to do (for example skip, pause, change your address, swap a meal, or an issue with a box)?', 'R22');
   }
 
@@ -201,15 +202,21 @@ async function processTicket(delivery, ctx, id) {
     return handoff(ctx, id, 'owner', `order ${orderId} does not belong to ticket customer`, 'R1', null, orderId);
   }
 
-  const isComplaint = ['missing', 'damaged', 'spoiled'].includes(intent);
+  const isComplaint = chasing || ['missing', 'damaged', 'spoiled'].includes(intent);
   if (isComplaint) {
     if (!order) return ask(ctx, id, 'noorder', 'Sorry about that! Could you tell us your order number so we can look into it?', 'R1');
     const dup = await findDuplicate(ctx, id, orderId, customer, intent, text, order);
-    if (dup) {
-      await ctx.effect('helpdesk_merge', { ticket_id: id, into_ticket_id: dup }, { key: `merge:${id}:${dup}` });
+    if (dup?.merge) {
+      await ctx.effect('helpdesk_merge', { ticket_id: id, into_ticket_id: dup.merge }, { key: `merge:${id}:${dup.merge}` });
       ctx.state.set(`done:${id}`, 'merged');
-      return { status: 'handled', summary: `Merged ${id} into ${dup}, processed once on the original, no reply (R2, R3)` };
+      return { status: 'handled', summary: `Merged ${id} into ${dup.merge}, processed once on the original, no reply (R2, R3)` };
     }
+    if (dup?.ambiguous) {
+      ctx.state.set(`case:${id}`, { intent: intent || 'complaint', order: orderId, customer, related: dup.ambiguous });
+      const others = dup.ambiguous.join(', ');
+      return handoff(ctx, id, 'dup', `possible duplicate of ${others} on order ${orderId} (same customer) cannot be established; nothing paid yet, unresolved context kept: ${String(text).slice(0, 200)}`, 'R3', 'Thank you for getting in touch. I can see you have written to us about this order before, so I have asked our customer care team to look at both messages together and they will come back to you shortly.', orderId);
+    }
+    if (chasing) return ask(ctx, id, 'clarify', 'Thanks for your message! Could you tell us a little more about what you would like us to do?', 'R22');
     ctx.state.set(`case:${id}`, { intent, order: orderId, customer });
     return complaint(delivery, ctx, { id, text, customer, orderId, order, intent });
   }
@@ -223,15 +230,18 @@ function keywordHits(ctx, order, text) {
   const tl = norm(text);
   return ctx.items.of(order).filter(l => { const n = norm(ctx.items.name(l)); return n && (tl.includes(n) || n.split(/\W+/).filter(w => w.length > 3).some(w => tl.includes(w))); });
 }
-/** R2/R3: an earlier ticket from the same customer about the same order, issue type and items; null when unsure. */
+/** R2/R3: earlier tickets of the same customer about the same order. Returns {merge: id}, {ambiguous: [ids]} or null (distinct). */
 async function findDuplicate(ctx, id, orderId, customer, intent, text, order) {
   const ids = new Set();
   for (const q of [orderId, customer]) {
     if (!q) continue;
     try { for (const o of (await ctx.call('helpdesk_search', { query: q })).ticket_ids || []) ids.add(o); } catch (e) { /* keep going */ }
   }
-  const mine = keywordHits(ctx, order, text).map(l => norm(ctx.items.name(l)));
-  const cands = [];
+  const lines = ctx.items.of(order);
+  const hitNames = tx => keywordHits(ctx, order, tx).map(l => norm(ctx.items.name(l)));
+  const mine = hitNames(text);
+  const chase = isChase(text);
+  const merges = [], vague = [];
   for (const o of ids) {
     if (o === id) continue;
     let tr;
@@ -239,22 +249,35 @@ async function findDuplicate(ctx, id, orderId, customer, intent, text, order) {
     const r = rec(tr) || {};
     if (tr.merged_into || r.merged_into) continue;
     const oc = r.customer ?? r.customer_id, oo = r.order_id ?? tr.order_id;
-    if (customer && oc && oc !== customer) continue;
-    if (orderId && oo && oo !== orderId) continue;
+    if (!customer || !oc || oc !== customer) continue;
+    if (!orderId || !oo || oo !== orderId) continue;
     const otext = String(tr.text || r.text || '');
     const known = ctx.state.get(`case:${o}`);
-    if ((known?.intent || keywordIntent(otext)) !== intent) continue;
+    const oIntent = known?.intent || keywordIntent(otext);
     const mentioned = norm(text).includes(norm(o));
     if (!mentioned && idNum(o) >= idNum(id)) continue; // only merge into an earlier ticket
-    const theirs = keywordHits(ctx, order, otext).map(l => norm(ctx.items.name(l)));
-    if (mentioned || mine.some(n => theirs.includes(n))) cands.push({ id: o, mentioned, otext });
+    if (intent && oIntent && oIntent !== intent) continue; // a different issue stays distinct
+    if (!intent && !chase) continue;
+    if (!oIntent && !mentioned) continue;
+    const theirs = hitNames(otext);
+    const processed = !!known;
+    if (mentioned || (mine.length && theirs.some(n => mine.includes(n)))) merges.push({ id: o, mentioned });
+    else if (!intent && chase) merges.push({ id: o, mentioned });
+    else if (processed && !mine.length) merges.push({ id: o, mentioned });
+    else if (!mine.length || !theirs.length) vague.push(o); // cannot tell whether it is the same complaint
+    // both name different items: distinct complaints
   }
-  const best = cands.filter(c => c.mentioned);
-  const pick = best.length === 1 ? best[0] : cands.length === 1 ? cands[0] : null; // ambiguous: keep distinct
-  if (!pick) return null;
-  try { await ctx.effect('teamchat_post', { channel: CARE, text: `Ticket ${id} merged into ${pick.id} (same order ${orderId}, same ${intent} issue). Added information from ${id}: ${String(text).slice(0, 300)} [R2, R3]` }, { key: `merge:note:${id}:${pick.id}` }); } catch (e) { ctx.log('post.failed', {}); }
-  return pick.id;
+  const best = merges.filter(c => c.mentioned);
+  const pick = best.length === 1 ? best[0] : merges.length === 1 ? merges[0] : null;
+  if (!pick) {
+    const amb = [...merges.map(m => m.id), ...vague];
+    return amb.length ? { ambiguous: amb } : null;
+  }
+  try { await ctx.effect('teamchat_post', { channel: CARE, text: `Ticket ${id} merged into ${pick.id} (same order ${orderId}, same issue). Added information from ${id}: ${String(text).slice(0, 300)} [R2, R3]` }, { key: `merge:note:${id}:${pick.id}` }); } catch (e) { ctx.log('post.failed', {}); }
+  return { merge: pick.id };
 }
+const CHASE = /check(ing)? (that |if |whether )?you|follow(ing)?[ -]up|chas(e|ing)|any (update|news)|got my (message|email|mail)|(received|get|got) my|heard (back|nothing)|still waiting|no (reply|response)|reminder|(sent|wrote|emailed|messaged) (you )?(yesterday|earlier|before|already)/i;
+const isChase = text => CHASE.test(text);
 
 // ---------- complaints (R13-R18) ----------
 /** Offset (ms) of time zone `tz` from UTC at instant `ms`. */
