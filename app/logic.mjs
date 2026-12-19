@@ -261,7 +261,7 @@ async function findDuplicate(ctx, id, orderId, customer, intent, text, order) {
     if (!oIntent && !mentioned) continue;
     const theirs = hitNames(otext);
     const processed = !!known;
-    if (mentioned || (mine.length && theirs.some(n => mine.includes(n)))) merges.push({ id: o, mentioned });
+    if (mentioned || (mine.length && theirs.some(n => mine.includes(n))) || sharesItemWord(text, otext)) merges.push({ id: o, mentioned });
     else if (!intent && chase) merges.push({ id: o, mentioned });
     else if (processed && !mine.length) merges.push({ id: o, mentioned });
     else if (!mine.length || !theirs.length) vague.push(o); // cannot tell whether it is the same complaint
@@ -275,6 +275,14 @@ async function findDuplicate(ctx, id, orderId, customer, intent, text, order) {
   }
   try { await ctx.effect('teamchat_post', { channel: CARE, text: `Ticket ${id} merged into ${pick.id} (same order ${orderId}, same issue). Added information from ${id}: ${String(text).slice(0, 300)} [R2, R3]` }, { key: `merge:note:${id}:${pick.id}` }); } catch (e) { ctx.log('post.failed', {}); }
   return { merge: pick.id };
+}
+const STOP = new Set(('this that with from have they them were what when your yours about message email mail ticket order box boxes delivery delivered yesterday today last week there their still just again please thanks thank hello dear checking following check follow chase update orders opened open saturday tuesday thursday monday friday sunday morning item items meal meals sour spoiled spoilt rotten smelled smelt smell smells bad went gone damaged broken crushed missing missed absent complaint issue problem photo received got sent wrote emailed asked would could should been being into some more also very really only other which these those than then just like know need want back, ').split(/\s+/));
+/** Do two messages name the same item word (outside generic complaint words)? */
+function sharesItemWord(a, b) {
+  const words = t => new Set(norm(t).split(/[^a-z]+/).filter(w => w.length > 3 && !STOP.has(w)));
+  const wa = words(a), wb = words(b);
+  for (const w of wa) if (wb.has(w) || wb.has(w.replace(/s$/, '')) || wb.has(w + 's')) return true;
+  return false;
 }
 const CHASE = /check(ing)? (that |if |whether )?you|follow(ing)?[ -]up|chas(e|ing)|any (update|news)|got my (message|email|mail)|(received|get|got) my|heard (back|nothing)|still waiting|no (reply|response)|reminder|(sent|wrote|emailed|messaged) (you )?(yesterday|earlier|before|already)/i;
 const isChase = text => CHASE.test(text);

@@ -26,3 +26,12 @@ test('R3: vague earlier ticket plus a specific one on the same order goes to cus
   assert.ok(world.effects.some(e => e.tool === 'teamchat_post' && e.args.channel === 'customer-care' && /T-300/.test(e.args.text)));
   assert.equal(world.effects.find(e => e.tool === 'helpdesk_set_status').args.status, 'pending');
 });
+
+test('R2: duplicate is merged when the order lines do not name the item (shared item word in both texts)', async () => {
+  const tickets = { 'T-201': T('T-201', 'The yoghurt in my Saturday box smelled sour when I opened it.', 'closed'), 'T-202': T('T-202', "Just checking you got my message about the sour yoghurt in yesterday's box, O1.") };
+  const plain = () => ({ ...order(), items: [{ name: 'Meal A', quantity: 1, price: 2400 }, { name: 'Meal B', quantity: 1, price: 2400 }] });
+  const { world } = await run({ helpdesk_get_ticket: a => tickets[a.ticket_id], helpdesk_search: () => ({ ticket_ids: ['T-201', 'T-202'] }), orders_get: plain, payments_get: () => ({ paid: 4800, refunded: 0, credited: 0, remaining: 4800 }) },
+    [d('T-202', '2026-11-15T11:00:00Z'), d('T-202', '2026-11-15T11:01:00Z')]);
+  assert.equal(world.effects.filter(e => e.tool === 'helpdesk_merge').length, 1);
+  assert.ok(!world.effects.some(e => ['helpdesk_reply', 'teamchat_post', 'helpdesk_set_status'].includes(e.tool) && e.args.ticket_id === 'T-202' && e.tool !== 'teamchat_post'));
+});
