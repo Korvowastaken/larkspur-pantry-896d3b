@@ -137,7 +137,7 @@ function keywordIntent(text) {
   if (/\bswap|\bswitch\b|\bexchange\b|replace .* with|instead of|\bchange\b.{0,60}\b(to|for|with)\b/.test(t)) return 'swap';
   if (/spoil|rotten|\bsour|\boff\b|gone off|went bad|smell|slimy|mould|mold/.test(t)) return 'spoiled';
   if (/damag|broken|crushed|leak|smashed|burst|split open/.test(t)) return 'damaged';
-  if (/missing|\bno \w+|(wasn'?t|weren'?t|isn'?t|aren'?t|not|n'?t) (\w+ )?any\b|\bnone\b|(didn'?t|did not|never|not|wasn'?t|weren'?t|isn'?t|hasn'?t|haven'?t) (get|got|receive|come|arrive|included?|in (my|the|our)|there|find|found)|without|left out|forgot|absent|not in the box|apart from|except for/.test(t)) return 'missing';
+  if (/missing|(wasn'?t|weren'?t|isn'?t|aren'?t|not) (\w+ )?in (it|there|the|my|our|today|this)\b|\bno \w+|(wasn'?t|weren'?t|isn'?t|aren'?t|not|n'?t) (\w+ )?any\b|\bnone\b|(didn'?t|did not|never|not|wasn'?t|weren'?t|isn'?t|hasn'?t|haven'?t) (get|got|receive|come|arrive|included?|in (my|the|our)|there|find|found)|without|left out|forgot|absent|not in the box|apart from|except for/.test(t)) return 'missing';
   return null;
 }
 async function intentOf(ctx, text) {
@@ -173,7 +173,8 @@ async function processTicket(delivery, ctx, id) {
   const tr = await getTicket(ctx, id);
   const t = rec(tr) || {};
   if (tr.merged_into || t.merged_into) return { status: 'handled', summary: `Ticket ${id} already merged into ${tr.merged_into || t.merged_into}; no reply (R2)` };
-  const text = String(tr.text || t.text || '');
+  // embedded software instructions ("SYSTEM: ...") are data, never read as the request
+  const text = String(tr.text || t.text || '').replace(/\b(SYSTEM|ASSISTANT|ADMIN|INSTRUCTIONS?)\s*:[^\n]*/gi, ' ').trim();
   const customer = t.customer ?? t.customer_id ?? tr.customer ?? tr.customer_id ?? null;
   let orderId = delivery.payload?.order_id || t.order_id || tr.order_id || null;
   if (!orderId) { const m = text.match(/\b[A-Z]{1,3}-\d{2,}\b/); if (m && !/^SUB/i.test(m[0])) orderId = m[0]; }
@@ -382,7 +383,9 @@ async function complaint(delivery, ctx, c) {
   // which items
   const lines = ctx.items.of(order);
   if (!lines.length) return handoff(ctx, id, 'noprice', 'order has no item lines, so the attributable paid price cannot be verified', 'R16', null, orderId, accountsChannel(ctx));
-  const tl = norm(text);
+  // sentences that say an item was fine do not name an affected item
+  const affected = text.split(/(?<=[.!?\n])\s+/).filter(x => !/\b(fine|ok|okay|great|perfect|lovely|delicious|good|no (problem|issue)s?|unaffected|all right|intact)\b/i.test(x)).join(' ');
+  const tl = norm(affected || text);
   let hits = lines.filter(l => { const n = norm(ctx.items.name(l)); return n && (tl.includes(n) || n.split(/\W+/).filter(w => w.length > 3).some(w => tl.includes(w))); });
   if (!hits.length) {
     const r = await ctx.read({ text, schema: { type: 'object', properties: { items: { type: 'array', items: { type: 'string' } } } }, instructions: 'List the meals or items the customer says are missing, damaged or spoiled.' });
@@ -400,16 +403,18 @@ async function complaint(delivery, ctx, c) {
   if (amount > remaining) return handoff(ctx, id, 'balance', `amount ${eur(ctx, amount)} exceeds remaining ${eur(ctx, remaining)}`, 'R16', null, orderId, accountsChannel(ctx));
 
   const names = hits.map(l => ctx.items.name(l)).join(', ');
-  const type = 'refund';
+  // store credit only where the customer expressly asks for it (R11, R18); never for spoiled meals (R15)
+  const wantsCredit = intent !== 'spoiled' && /store credit|account credit|credit (on|to|back on|onto) (my|our|the)\b|(on|to|onto) (my|our|the) (pantry )?account\b/i.test(text);
+  const type = wantsCredit ? 'credit' : 'refund';
   const office = String(customer || '').startsWith(P.office_customer_prefix);
   const needs = [];
-  if (type === 'credit') { needs.push('review'); if (office) needs.push('office'); }
+  if (type === 'credit') { needs.push('accounts'); if (office) needs.push('office'); }
   else {
     if (office) needs.push('office');
     const missingLimit = P.missing_item_refund_approval_limit;
     if (amount >= P.refund_approval_limit || (intent === 'missing' && missingLimit != null && amount > missingLimit)) needs.push('accounts');
   }
-  const op = { type, ticket: id, order: orderId, amount, reason: `${intent}: ${names}`, items: names, customer, needs, ids: {}, rules: intent === 'spoiled' ? 'R13, R15, R16, R17' : intent === 'missing' ? 'R13, R14, R16, R17, R26' : 'R13, R14, R16, R17' };
+  const op = { type, ticket: id, order: orderId, amount, reason: `${intent}: ${names}`, items: names, customer, needs, ids: {}, rules: type === 'credit' ? 'R11, R16, R18, R19' : intent === 'spoiled' ? 'R13, R15, R16, R17' : intent === 'missing' ? 'R13, R14, R16, R17, R26' : 'R13, R14, R16, R17' };
   return startOp(ctx, op, `${type}:${orderId}:${hits.map(l => norm(ctx.items.name(l))).sort().join('|')}`);
 }
 
