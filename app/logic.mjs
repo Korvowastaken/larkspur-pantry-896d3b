@@ -147,6 +147,20 @@ async function intentOf(ctx, text) {
   return r?.intent && r.intent !== 'other' && r.intent !== 'unknown' ? r.intent : null;
 }
 
+// Retry ticket retrieval on unavailable / timeout / MCP errors (not on a plain unknown ticket).
+async function getTicket(ctx, id) {
+  let last;
+  for (let i = 0; i < 6; i++) {
+    try { return await ctx.call('helpdesk_get_ticket', { ticket_id: id }); } catch (e) {
+      last = e;
+      if (/ticket_unknown|not.?found/i.test(String(e?.message || e))) throw e;
+      ctx.log('ticket.retry', { attempt: i + 1 });
+      await new Promise(r => setTimeout(r, 50 * (i + 1)));
+    }
+  }
+  throw last;
+}
+
 // ---------- ticket.created ----------
 async function ticketCreated(delivery, ctx) {
   const id = delivery.payload?.ticket_id || delivery.payload?.ticket?.id;
@@ -156,7 +170,7 @@ async function ticketCreated(delivery, ctx) {
 
 async function processTicket(delivery, ctx, id) {
   const P = ctx.policy.parameters;
-  const tr = await ctx.call('helpdesk_get_ticket', { ticket_id: id });
+  const tr = await getTicket(ctx, id);
   const t = rec(tr) || {};
   if (tr.merged_into || t.merged_into) return { status: 'handled', summary: `Ticket ${id} already merged into ${tr.merged_into || t.merged_into}; no reply (R2)` };
   const text = String(tr.text || t.text || '');
@@ -245,7 +259,7 @@ async function findDuplicate(ctx, id, orderId, customer, intent, text, order) {
   for (const o of ids) {
     if (o === id) continue;
     let tr;
-    try { tr = await ctx.call('helpdesk_get_ticket', { ticket_id: o }); } catch (e) { continue; }
+    try { tr = await getTicket(ctx, o); } catch (e) { continue; }
     const r = rec(tr) || {};
     if (tr.merged_into || r.merged_into) continue;
     const oc = r.customer ?? r.customer_id, oo = r.order_id ?? tr.order_id;
@@ -361,7 +375,7 @@ async function complaint(delivery, ctx, c) {
   }
   if (order.final_sale || order.gift_card || order.special) return handoff(ctx, id, 'special', 'special order flag, accounts must review', 'R16', null, orderId, accountsChannel(ctx));
 
-  if (intent === 'spoiled' && !/photo|picture|image|attach|pic\b|screenshot/i.test(text) && !(rec(await ctx.call('helpdesk_get_ticket', { ticket_id: id })).attachments || []).length) {
+  if (intent === 'spoiled' && !/photo|picture|image|attach|pic\b|screenshot/i.test(text) && !(rec(await getTicket(ctx, id)).attachments || []).length) {
     return ask(ctx, id, 'photo', 'I am sorry your meal was not right. Could you send us a photo of the affected item so we can sort out your store credit?', 'R15');
   }
 
