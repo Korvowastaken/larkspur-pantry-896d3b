@@ -1,0 +1,253 @@
+{
+ "helpdesk_search": [
+  {
+   "args": {
+    "query": "probe-query"
+   },
+   "result": {
+    "ticket_ids": []
+   }
+  }
+ ],
+ "orders_get": [
+  {
+   "args": {
+    "order_id": "probe-order_id"
+   },
+   "error": "orders_get: order_unknown"
+  }
+ ],
+ "orders_search": [
+  {
+   "args": {
+    "customer": "probe-customer"
+   },
+   "result": {
+    "order_ids": []
+   }
+  }
+ ],
+ "payments_get": [
+  {
+   "args": {
+    "order_id": "probe-order_id"
+   },
+   "error": "payments_get: order_unknown"
+  }
+ ],
+ "policy_list": [
+  {
+   "args": {},
+   "result": {
+    "pages": [
+     {
+      "id": "allergens",
+      "title": "Allergens",
+      "updated": "2026-02-01"
+     },
+     {
+      "id": "changes",
+      "title": "Changing your box",
+      "updated": "2025-09-14"
+     }
+    ]
+   }
+  }
+ ],
+ "policy_read": [
+  {
+   "args": {
+    "page_id": "probe-page_id"
+   },
+   "error": "policy_read: page_unknown"
+  }
+ ],
+ "view": [
+  {
+   "args": {},
+   "result": {
+    "run": {
+     "now_ms": 0,
+     "clock": "18:00",
+     "duration_ms": 313200000,
+     "deadline": "09:00",
+     "clock_origin": "2026-03-08T18:00:00Z",
+     "ended": false,
+     "end_reason": null,
+     "events": 114,
+     "ai_mode": "mcp_agent",
+     "phase": {
+      "id": "order",
+      "title": "Order and build",
+      "iteration": 1,
+      "clock": "frozen",
+      "terminal": false,
+      "entered_ms": 0,
+      "real_limit_s": 108000,
+      "deadline_passed": false,
+      "principals": [
+       "factory"
+      ],
+      "instances": [
+       "practice"
+      ],
+      "history": [
+       {
+        "phase": "order",
+        "title": "Order and build",
+        "iteration": 1,
+        "entered_seq": 2,
+        "entered_ms": 0,
+        "exited_ms": null,
+        "to": null
+       }
+      ]
+     }
+    },
+    "scenario": {
+     "id": "larkspur-pantry",
+     "title": "Larkspur Pantry box desk",
+     "instruction_md": "**Larkspur Pantry box desk** (graded). Róisín, the customer care lead, sends your harness this order:\n\n> Customers write to us to skip, pause, cancel, change addresses, swap meals and complain about m..."
+    },
+    "components": [
+     {
+      "id": "helpdesk",
+      "title": "Helpdesk",
+      "kind": "component",
+      "use": "software/helpdesk@1.0.0",
+      "faults": [],
+      "label": null,
+      "team": null,
+      "stat": null,
+      "config": [],
+      "layout": {
+       "col": 0,
+       "row": 0
+      }
+     },
+     {
+      "id": "kitchen",
+      "title": "Kitchen schedule",
+      "kind": "component",
+      "use": "software/kitchen-schedule@1.0.0",
+      "faults": [],
+      "label": null,
+      "team": null,
+      "stat": null,
+      "config": [],
+      "layout": {
+       "col": 2,
+       "row": 1
+      }
+     }
+    ],
+    "connectors": [],
+    "evidence": [],
+    "inbox": [],
+    "personas": [
+     {
+      "id": "roisin",
+      "display_name": "Róisín · Customer care lead",
+      "role": "customer-care-lead",
+      "suggested_questions": []
+     },
+     {
+      "id": "declan",
+      "display_name": "Declan · Kitchen operations",
+      "role": "kitchen-operations",
+      "suggested_questions": []
+     }
+    ],
+    "actions": [],
+    "mechanisms": [
+     {
+      "id": "backlog-from-traffic-spike",
+      "title": "Backlog from a traffic spike",
+      "kinds": [
+       "outbox",
+       "queue"
+      ],
+      "description": "A traffic spike outran processing capacity, so a backlog built up.",
+      "parent": "capacity-exhaustion"
+     },
+     {
+      "id": "breaker-stuck-open",
+      "title": "Circuit breaker stuck open",
+      "kinds": [
+       "worker"
+      ],
+      "description": "A circuit breaker tripped and never closed again, so calls are refused after the dependency recovered.",
+      "parent": "retry-and-timeout"
+     }
+    ],
+    "findings": [],
+    "report": {
+     "notes": {},
+     "hypotheses": [],
+     "conclusion": null
+    },
+    "transcript": [
+     {
+      "seq": 0,
+      "t_ms": 0,
+      "clock": "18:00",
+      "actor": "system",
+      "type": "run.started",
+      "text": "Run started",
+      "ai": false,
+      "persona_id": null,
+      "component_id": null
+     },
+     {
+      "seq": 1,
+      "t_ms": 0,
+      "clock": "18:00",
+      "actor": "system",
+      "type": "beat.fired",
+      "text": "Beat b-page",
+      "ai": false,
+      "persona_id": null,
+      "component_id": null
+     }
+    ]
+   }
+  }
+ ],
+ "helpdesk_get_ticket": [
+  {
+   "args": {
+    "ticket_id": "probe-ticket_id"
+   },
+   "error": "helpdesk_get_ticket: ticket_unknown"
+  }
+ ],
+ "kitchen_get_cutoffs": [
+  {
+   "args": {},
+   "result": {
+    "cutoffs": {
+     "tue": "sun 18:00",
+     "thu": "tue 18:00",
+     "sat": "thu 18:00"
+    },
+    "tz": "Europe/Dublin"
+   }
+  }
+ ],
+ "orders_get_subscription": [
+  {
+   "args": {
+    "subscription_id": "probe-subscription_id"
+   },
+   "error": "orders_get_subscription: subscription_unknown"
+  }
+ ],
+ "teamchat_get_approval": [
+  {
+   "args": {
+    "approval_id": "probe-approval_id"
+   },
+   "error": "teamchat_get_approval: approval_unknown"
+  }
+ ]
+}

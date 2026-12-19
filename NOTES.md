@@ -1,0 +1,8 @@
+- Wrote app/logic.mjs: ticket.created, approval.decided, refund.settled, schedule.packing_report; unknown kinds rejected.
+- Safety/legal/dispute text -> hand off (R22) before anything else; complaints use R13 window (day 7 ok, day 8 late), prices from order lines.
+- Refund (R14/R17: >= limit needs accounts), credit (R15, photo + review), office prefix needs office approval (R12/R18).
+- Skip/pause/cancel/swap/address: cutoff via policy params (R4/R5); review approval sent to channel customer-care (guess).
+- Approvals stored in ctx.state op:<ticket>; decisions deduped by ctx.approvals; refund links stored for refund.settled.
+- Packing report uses payload.week as the reported week (guess); changes logged in state 'changes'.
+- Open: review channel name, meal allergen data shape (unseen), late swap/address are handed to a person, no real record shapes verified.
+- Tests: tests/logic.test.mjs (run `node --test tests/*.test.mjs`).
