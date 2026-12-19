@@ -1,7 +1,7 @@
-# Notes (round 3)
-- R13: window is an instant check (same local delivery wall time + complaint_window days, DST-safe); the exact boundary is in time, 1 ms later is late -> customer-care.
-- R16: item paid price = paid_price field, else price minus line discount; no item lines, missing price, ambiguous (order-level) discount, low balance, special flags, tool refusals, changed approved amount -> accounts channel.
-- R20: refund.settled now reconciles with payments_get (refunded/remaining moved by the amount, event amount equals initiated); otherwise note to accounts, ticket stays pending, nothing more paid. Snapshot of balance before refund kept in state.
-- R22/R23: every hand-off to a person now sets the ticket to pending (was open); notes carry customer and order.
-- Tests: tests/round3.test.mjs (window boundary, no-lines, settlement match/mismatch, safety); run `node --test tests/*.test.mjs`.
-- Open: review channel for non-office changes is "customer-care" (guess); policy page shape for meal allergens unseen; discount field shapes guessed (amount, pct, "10%").
+# Notes (round 4)
+- Fix: illness report on a damaged meal ("I've been throwing up since") was refunded. SAFETY regex (app/logic.mjs) now covers throwing up, nausea, unwell, tummy, poisoning, cramps, doctor, choking etc. (R22 -> hand-off before any money).
+- Added a ctx.read fallback {health_problem: boolean} for complaint texts (spoiled/damaged/missing/ate) when keywords miss an illness or injury.
+- Hand-off = note to kitchen/care, reply, ticket pending (R22, R23). Bare "allergic" is NOT a safety word (swap requests with declared allergens go through R10).
+- Test added in tests/round3.test.mjs (T6 case). Run: node --test tests/*.test.mjs (the directory form fails here).
+- R13: instant check on delivery wall time + complaint_window days, DST-safe. R16/R20 as in round 3 (accounts channel on discrepancies).
+- Open: review channel for non-office changes is "customer-care" (guess); policy page shape for meal allergens unseen; discount field shapes guessed.

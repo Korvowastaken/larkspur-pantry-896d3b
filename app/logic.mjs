@@ -127,7 +127,7 @@ const cents = (ctx, x) => ctx.money.fromWorld(x ?? 0);
 const eur = (ctx, c) => ctx.money.fmt(c);
 
 // ---------- understanding text ----------
-const SAFETY = /allergic reaction|had a reaction|\bill\b|\bsick\b|vomit|food poison|poisoned|hospital|injur|contaminat|glass|mou?ld|insect|\bbug|hair in|solicitor|lawyer|\bsue\b|legal|fraud|chargeback|dispute|stomach|diarrh|rash|swollen/i;
+const SAFETY = /allergic reaction|had a reaction|\bill\b|\bsick\b|vomit|food poison|poisoned|hospital|injur|contaminat|glass|mou?ld|insect|\bbug|hair in|solicitor|lawyer|\bsue\b|legal|fraud|chargeback|dispute|stomach|tummy|diarrh|rash|swollen|throw(ing|n)? up|threw up|thr[eo]w up|being sick|been sick|felt sick|feel sick|feeling sick|nause|unwell|poisoning|made (me|us|him|her|them|my \w+) (ill|sick|unwell)|anaphyla|choke|choking|cramp|ambulance|\bdoctor|\bgp\b|a&e|burn(t|ed) (me|my)|cut (me|myself|my)|tooth|swallow|food safety|health (inspector|department)|trading standards|\bvomit/i;
 function keywordIntent(text) {
   const t = norm(text);
   if (/\bcancel/.test(t)) return 'cancel';
@@ -170,6 +170,15 @@ async function processTicket(delivery, ctx, id) {
     ctx.state.set(`case:${id}`, { intent: 'safety', order: orderId, customer });
     await post(ctx, KITCHEN, id, 'safety', `Safety/legal concern on ticket ${id}${orderId ? ` order ${orderId}` : ''} customer ${customer}: needs kitchen and care review [R22]`);
     return handoff(ctx, id, 'safety', 'safety/health/legal concern, no automatic action or compensation', 'R22', 'I am so sorry to hear this. I have passed your message to our customer care and kitchen teams right away and someone will be in touch personally.', orderId);
+  }
+  // R22 fallback: a model read for an illness or injury the keywords missed
+  if (/spoil|damag|broken|split|leak|missing|off\b|ate|eaten|had some|tried|taste/i.test(text)) {
+    const h = await ctx.read({ text, schema: { type: 'object', properties: { health_problem: { type: 'boolean' } } }, instructions: 'Does the customer say anyone got ill, hurt, had an allergic reaction or found something dangerous (foreign object, contamination)?' });
+    if (h?.health_problem === true) {
+      ctx.state.set(`case:${id}`, { intent: 'safety', order: orderId, customer });
+      await post(ctx, KITCHEN, id, 'safety', `Safety concern on ticket ${id}${orderId ? ` order ${orderId}` : ''} customer ${customer}: needs kitchen and care review [R22]`);
+      return handoff(ctx, id, 'safety', 'safety/health concern, no automatic action or compensation', 'R22', 'I am so sorry to hear this. I have passed your message to our customer care and kitchen teams right away and someone will be in touch personally.', orderId);
+    }
   }
   const intent = await intentOf(ctx, text);
   if (!intent) {

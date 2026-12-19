@@ -50,3 +50,11 @@ test('safety complaint is handed over and the ticket stays pending', async () =>
   assert.equal(world.effects.find(e => e.tool === 'helpdesk_set_status').args.status, 'pending');
   assert.ok(!world.effects.some(e => e.tool === 'payments_refund'));
 });
+
+test('damaged meal plus illness report goes to people, no refund, ticket pending', async () => {
+  const { world } = await run({ helpdesk_get_ticket: tk('T6', "The soup tub arrived split. I had some anyway and I've been throwing up since."), helpdesk_search: () => ({ ticket_ids: ['T6'] }), orders_get: order('2026-03-10T10:00:00'), payments_get: pay },
+    [d('ticket.created', '2026-03-11T12:00:00Z', { ticket_id: 'T6', order_id: 'O1' })]);
+  assert.ok(!world.effects.some(e => e.tool === 'payments_refund' || e.tool === 'payments_issue_credit'));
+  assert.ok(world.effects.some(e => e.tool === 'teamchat_post'));
+  assert.equal(world.effects.find(e => e.tool === 'helpdesk_set_status').args.status, 'pending');
+});
