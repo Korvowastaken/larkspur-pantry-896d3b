@@ -109,10 +109,12 @@ async function ask(ctx, ticket, stage, q, rules) {
   await status(ctx, ticket, 'pending', stage);
   return { status: 'handled', summary: `Asked the customer: ${q.slice(0, 60)} (${rules})` };
 }
-async function handoff(ctx, ticket, stage, why, rules, customerText, order) {
-  await post(ctx, CARE, ticket, stage, `Ticket ${ticket}${order ? ` order ${order}` : ''}: ${why} [${rules}]`);
+const accountsChannel = ctx => String(ctx.policy.parameters.accounts_approval_channel || 'accounts').replace(/^#/, '');
+async function handoff(ctx, ticket, stage, why, rules, customerText, order, channel = CARE) {
+  const cust = ctx.state.get(`case:${ticket}`)?.customer;
+  await post(ctx, channel, ticket, stage, `Ticket ${ticket}${cust ? ` customer ${cust}` : ''}${order ? ` order ${order}` : ''}: ${why} [${rules}]`);
   await say(ctx, ticket, stage, customerText || 'Thank you for getting in touch. I have passed this to a member of our team who will look into it and come back to you.');
-  await status(ctx, ticket, 'open', stage);
+  await status(ctx, ticket, 'pending', stage);
   return { status: 'handled', summary: `Handed to a person: ${why} (${rules})` };
 }
 async function close(ctx, ticket, stage, body, note, rules) {
@@ -165,6 +167,7 @@ async function processTicket(delivery, ctx, id) {
   if (done) return { status: 'handled', summary: `Ticket ${id} already processed (${done})` };
 
   if (SAFETY.test(text)) {
+    ctx.state.set(`case:${id}`, { intent: 'safety', order: orderId, customer });
     await post(ctx, KITCHEN, id, 'safety', `Safety/legal concern on ticket ${id}${orderId ? ` order ${orderId}` : ''} customer ${customer}: needs kitchen and care review [R22]`);
     return handoff(ctx, id, 'safety', 'safety/health/legal concern, no automatic action or compensation', 'R22', 'I am so sorry to hear this. I have passed your message to our customer care and kitchen teams right away and someone will be in touch personally.', orderId);
   }
@@ -245,19 +248,78 @@ async function findDuplicate(ctx, id, orderId, customer, intent, text, order) {
 }
 
 // ---------- complaints (R13-R18) ----------
+/** Offset (ms) of time zone `tz` from UTC at instant `ms`. */
+function tzOffset(ms, tz) {
+  const f = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const p = Object.fromEntries(f.formatToParts(new Date(ms)).map(x => [x.type, x.value]));
+  return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(ms / 1000) * 1000;
+}
+const wallToInstant = (y, mo, d, h, mi, sec, tz) => {
+  const guess = Date.UTC(y, mo - 1, d, h, mi, sec);
+  const first = guess - tzOffset(guess, tz);
+  return guess - tzOffset(first, tz);
+};
+/** Instant (ms) of the same local wall time `days` calendar days after `delivered` (local time in tz, or an absolute instant); null when unreadable. */
+function windowEnd(ctx, delivered, tz, days) {
+  const str = String(delivered);
+  let y, mo, d, h = 0, mi = 0, sec = 0;
+  if (/(Z|[+-]\d{2}:?\d{2})$/.test(str) && /T/.test(str)) {
+    const ms = new Date(str).getTime();
+    if (Number.isNaN(ms)) return null;
+    const f = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const p = Object.fromEntries(f.formatToParts(new Date(ms)).map(x => [x.type, x.value]));
+    [y, mo, d, h, mi, sec] = [+p.year, +p.month, +p.day, +p.hour, +p.minute, +p.second];
+  } else {
+    const m = str.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/);
+    if (!m) return null;
+    [y, mo, d] = [+m[1], +m[2], +m[3]]; h = +(m[4] || 0); mi = +(m[5] || 0); sec = +(m[6] || 0);
+  }
+  const end = addD(utc(y, mo, d), Number(days));
+  try { return wallToInstant(end.getUTCFullYear(), end.getUTCMonth() + 1, end.getUTCDate(), h, mi, sec, tz); } catch (e) { return null; }
+}
+const numField = (line, re) => { const k = Object.keys(line).find(k => re.test(k) && typeof line[k] === 'number'); return k == null ? null : line[k]; };
+/** The verified paid amount (cents) for an order line after discounts, or null when the price or discount allocation is unclear. */
+function linePaid(ctx, order, lines, line) {
+  const qty = ctx.items.qty(line) || 1;
+  const paid = numField(line, /^(paid|paid_price|paid_amount|price_paid|net_price|net|final_price|discounted_price)$/i);
+  if (paid != null) return cents(ctx, paid) * qty;
+  const price = ctx.items.price(line);
+  if (price == null) return null;
+  let unit = cents(ctx, price);
+  const dk = Object.keys(line).filter(k => /discount|promo|coupon|voucher|percent_off/i.test(k));
+  for (const k of dk) {
+    const v = line[k];
+    if (v == null || v === 0 || v === '' || v === false) continue;
+    if (/pct|percent/i.test(k) && typeof v === 'number') unit -= Math.floor(unit * v / 100);
+    else if (typeof v === 'string' && /^\s*\d+(\.\d+)?\s*%\s*$/.test(v)) unit -= Math.floor(unit * parseFloat(v) / 100);
+    else if (typeof v === 'number') unit -= cents(ctx, v);
+    else return null;
+  }
+  if (unit <= 0) return null;
+  // an order-level discount or a total below the line prices with no line allocation is ambiguous
+  if (!dk.length) {
+    const odisc = Object.keys(order).filter(k => /discount|promo|coupon|voucher/i.test(k) && order[k]);
+    if (odisc.length) return null;
+    const sum = lines.reduce((a, l) => a + (ctx.items.price(l) == null ? 0 : cents(ctx, ctx.items.price(l)) * (ctx.items.qty(l) || 1)), 0);
+    if (order.total != null && sum > cents(ctx, order.total)) return null;
+  }
+  return unit * qty;
+}
+
 async function complaint(delivery, ctx, c) {
   const { id, text, customer, orderId, order, intent } = c;
   const P = ctx.policy.parameters;
-  // window (R13): delivered day = day 0
+  // window (R13): the report is in time up to the same local delivery time `complaint_window` calendar days later
   const delivered = order.delivered_at || order.delivered_on || order.delivered;
   if (!delivered) return handoff(ctx, id, 'nodelivery', 'delivery time unknown', 'R13', null, orderId);
   const tz = order.tz || P.packing_timezone;
-  const dd = String(delivered).slice(0, 10).split('-').map(Number);
-  const days = (localParts(ctx, ctx.now, tz).date - utc(dd[0], dd[1], dd[2])) / 86400000;
-  if (days > P.complaint_window) {
-    return handoff(ctx, id, 'late', `reported ${days} days after delivery (window ${P.complaint_window}); no compensation`, 'R13', 'Thank you for letting us know, and I am sorry about the trouble. As this is outside our reporting window I have asked our customer care team to review it and they will come back to you.', orderId);
+  const deadline = windowEnd(ctx, delivered, tz, P.complaint_window);
+  const nowMs = new Date(ctx.now).getTime();
+  if (deadline == null || Number.isNaN(nowMs)) return handoff(ctx, id, 'nodelivery', 'delivery or reporting time uncertain', 'R13', null, orderId);
+  if (nowMs > deadline) {
+    return handoff(ctx, id, 'late', `reported after the ${P.complaint_window}-day window (delivered ${delivered} ${tz}); no compensation`, 'R13', 'Thank you for letting us know, and I am sorry about the trouble. As this is outside our reporting window I have asked our customer care team to review it and they will come back to you.', orderId);
   }
-  if (order.final_sale || order.gift_card || order.special) return handoff(ctx, id, 'special', 'special order flag, accounts must review', 'R16', null, orderId);
+  if (order.final_sale || order.gift_card || order.special) return handoff(ctx, id, 'special', 'special order flag, accounts must review', 'R16', null, orderId, accountsChannel(ctx));
 
   if (intent === 'spoiled' && !/photo|picture|image|attach|pic\b|screenshot/i.test(text) && !(rec(await ctx.call('helpdesk_get_ticket', { ticket_id: id })).attachments || []).length) {
     return ask(ctx, id, 'photo', 'I am sorry your meal was not right. Could you send us a photo of the affected item so we can sort out your store credit?', 'R15');
@@ -265,6 +327,7 @@ async function complaint(delivery, ctx, c) {
 
   // which items
   const lines = ctx.items.of(order);
+  if (!lines.length) return handoff(ctx, id, 'noprice', 'order has no item lines, so the attributable paid price cannot be verified', 'R16', null, orderId, accountsChannel(ctx));
   const tl = norm(text);
   let hits = lines.filter(l => { const n = norm(ctx.items.name(l)); return n && (tl.includes(n) || n.split(/\W+/).filter(w => w.length > 3).some(w => tl.includes(w))); });
   if (!hits.length) {
@@ -275,12 +338,12 @@ async function complaint(delivery, ctx, c) {
   if (!hits.length && lines.length === 1) hits = [lines[0]];
   if (!hits.length) return ask(ctx, id, 'which', 'Sorry about that! Which meal or item was affected?', 'R14');
   let amount = 0, priceKnown = true;
-  for (const l of hits) { const p = ctx.items.price(l); if (p == null) priceKnown = false; else amount += cents(ctx, p) * (ctx.items.qty(l) || 1); }
-  if (!priceKnown || amount <= 0) return handoff(ctx, id, 'noprice', 'item price unclear', 'R16', null, orderId);
+  for (const l of hits) { const p = linePaid(ctx, order, lines, l); if (p == null) priceKnown = false; else amount += p; }
+  if (!priceKnown || amount <= 0) return handoff(ctx, id, 'noprice', 'item paid price or discount allocation cannot be verified', 'R16', null, orderId, accountsChannel(ctx));
 
   const pay = rec(await ctx.call('payments_get', { order_id: orderId }));
   const remaining = cents(ctx, pay.remaining ?? pay.remaining_amount ?? 0);
-  if (amount > remaining) return handoff(ctx, id, 'balance', `amount ${eur(ctx, amount)} exceeds remaining ${eur(ctx, remaining)}`, 'R16', null, orderId);
+  if (amount > remaining) return handoff(ctx, id, 'balance', `amount ${eur(ctx, amount)} exceeds remaining ${eur(ctx, remaining)}`, 'R16', null, orderId, accountsChannel(ctx));
 
   const names = hits.map(l => ctx.items.name(l)).join(', ');
   const type = intent === 'spoiled' ? 'credit' : 'refund';
@@ -489,11 +552,17 @@ async function settle(ctx, info, ok) {
     }
     if (op.needs.some(k => op.decisions[k] !== 'approved')) return { status: 'deferred', summary: `Approval ${kind} recorded, waiting for the others (R19)` };
     // verify with the system before acting
+    let approved = null;
     try {
       const a = rec(await ctx.call('teamchat_get_approval', { approval_id: info.approvalId }));
       const s = norm(a?.status || a?.decision);
       if (s && s !== 'approved') return { status: 'deferred', summary: `Approval ${info.approvalId} not verified as approved (R19)` };
+      if (typeof a?.amount === 'number') approved = a.amount;
     } catch (e) { /* unverifiable read: rely on recorded decision */ }
+    if (approved == null) { const ap = ctx.approvals.get(info.approvalId); if (typeof ap?.amount === 'number') approved = ap.amount; }
+    if ((op.type === 'refund' || op.type === 'credit') && approved != null && approved > 0 && cents(ctx, approved) !== op.amount) {
+      return handoff(ctx, ticket, 'amountchanged', `approved amount ${eur(ctx, cents(ctx, approved))} differs from the proposed ${eur(ctx, op.amount)}; a fresh approval is needed`, `${op.rules}, R19`, null, op.order, accountsChannel(ctx));
+    }
     return execute(ctx, op);
   });
 }
@@ -538,9 +607,14 @@ async function execute(ctx, op) {
   const remaining = cents(ctx, pay.remaining ?? pay.remaining_amount ?? 0);
   const refKey = `${op.type}:${op.order}:${op.key.split(':').slice(2).join(':')}`;
   const already = ctx.state.get(`paid:${refKey}`);
-  if (!already && op.amount > remaining) return handoff(ctx, t, 'balance', `amount ${eur(ctx, op.amount)} exceeds remaining ${eur(ctx, remaining)}`, 'R16', null, op.order);
+  if (!already && op.amount > remaining) return handoff(ctx, t, 'balance', `amount ${eur(ctx, op.amount)} exceeds remaining ${eur(ctx, remaining)}`, 'R16', null, op.order, accountsChannel(ctx));
+  const before = { refunded: cents(ctx, pay.refunded ?? 0), remaining };
   const tool = op.type === 'refund' ? 'payments_refund' : 'payments_issue_credit';
-  const res = await once(tool, { order_id: op.order, amount: ctx.money.toWorld(op.amount), reason: op.reason }, refKey);
+  let res;
+  try { res = await once(tool, { order_id: op.order, amount: ctx.money.toWorld(op.amount), reason: op.reason }, refKey); } catch (e) {
+    if (e?.attemptsExhausted || !/exceeds|refus|insufficient|not_allowed|denied|declin/i.test(String(e?.message || e))) throw e;
+    return handoff(ctx, t, 'refused', `payment tool refused ${tool} of ${eur(ctx, op.amount)}: ${e.message}`, 'R16', null, op.order, accountsChannel(ctx));
+  }
   ctx.state.set(`paid:${refKey}`, true);
   const rid = res?.refund_id || res?.id;
   if (op.type === 'credit') {
@@ -548,7 +622,8 @@ async function execute(ctx, op) {
   }
   const settled = /settled|completed/i.test(String(res?.status || ''));
   if (settled) return finish(ctx, op, `Your refund of ${eur(ctx, op.amount)} for ${op.items} has been settled to your card. Sorry about that!`, `refund ${eur(ctx, op.amount)} settled on ${op.order} for ${op.items}`);
-  const link = { ticket: t, order: op.order, amount: op.amount, items: op.items, rules: op.rules };
+  const link = { ticket: t, order: op.order, amount: op.amount, items: op.items, rules: op.rules, before: ctx.state.get(`before:${refKey}`) || before };
+  ctx.state.set(`before:${refKey}`, link.before);
   ctx.state.set(`refundorder:${op.order}`, link);
   if (rid) ctx.state.set(`refund:${rid}`, link);
   await say(ctx, t, 'initiated', `I am sorry about that. We have started a refund of ${eur(ctx, op.amount)} for ${op.items} to your original card; it can take a few days to settle and we will confirm when it does.`);
@@ -577,7 +652,18 @@ async function refundSettled(delivery, ctx) {
     return { status: 'handled', summary: 'Unmatched refund settlement referred to accounts (R20)' };
   }
   if (ctx.state.get(`settled:${link.ticket}:${link.order}`)) return { status: 'handled', summary: 'Settlement already recorded (R20)' };
-  try { await ctx.call('payments_get', { order_id: link.order }); } catch (e) { return { status: 'deferred', summary: 'Could not reconcile payments yet (R20)' }; }
+  let pay;
+  try { pay = rec(await ctx.call('payments_get', { order_id: link.order })); } catch (e) { return { status: 'deferred', summary: 'Could not reconcile payments yet (R20)' }; }
+  const refunded = cents(ctx, pay?.refunded ?? 0), remaining = cents(ctx, pay?.remaining ?? 0);
+  const b = link.before || { refunded: 0, remaining: null };
+  const eventAmount = typeof p.amount === 'number' ? cents(ctx, p.amount) : link.amount;
+  const paidShown = refunded >= b.refunded + link.amount || (b.remaining != null && remaining <= b.remaining - link.amount);
+  if (eventAmount !== link.amount || !paidShown) {
+    const why = eventAmount !== link.amount ? `settled ${eur(ctx, eventAmount)} differs from the ${eur(ctx, link.amount)} initiated` : `payment record shows refunded ${eur(ctx, refunded)}, remaining ${eur(ctx, remaining)}, not the initiated ${eur(ctx, link.amount)}`;
+    await post(ctx, accountsChannel(ctx), link.ticket, `settle:${rid || oid}`, `Ticket ${link.ticket} order ${link.order}: refund ${rid || ''} settlement discrepancy: ${why}. No further compensation issued. [R20]`);
+    await status(ctx, link.ticket, 'pending', 'settle-discrepancy');
+    return { status: 'handled', summary: `Settlement discrepancy referred to accounts: ${why}; no additional compensation (R20)` };
+  }
   ctx.state.set(`settled:${link.ticket}:${link.order}`, true);
   return close(ctx, link.ticket, 'settled', `Good news: your refund of ${eur(ctx, link.amount)} for ${link.items} has settled to your card.`, `refund ${eur(ctx, link.amount)} settled on ${link.order} for ${link.items}`, `${link.rules}, R20`);
 }
