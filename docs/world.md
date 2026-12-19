@@ -114,3 +114,67 @@ Arguments: channel: string, subject: string, amount: integer, reason: string
 The solver view: clock, components, evidence, people, actions.
 Arguments: none
 Result shape: `{"run":{"now_ms":"number","clock":"string","duration_ms":"number","deadline":"string","clock_origin":"string","ended":"boolean","end_reason":"null","events":"number","ai_mode":"string","phase":{"id":"string","title":"string","iteration":"number","clock":"string","terminal":"boolean","entered_ms":"number","real_limit_s":"number","deadline_passed":"boolean","principals":["string"],"instances":["string"],"history":[{"phase":"string","title":"string","iteration":"number","entered_seq":"number","entered_ms":"number","exited_ms":"null","to":"null"}]}},"scenario":{"id":"string","title":"string","instruction_md":"string"},"components":[{"id":"string","title":"string","kind":"string","use":"string","`
+
+## Live record shapes (seen in production)
+
+The practice copy did not show these. They are the field names and value types of the FIRST real record each read tool returned after go-live (values left out). Trust them over any shape guessed above, and keep accepting the older guessed shape too, since test fixtures still use it.
+
+### helpdesk_get_ticket
+```json
+{
+ "merged_into": "string",
+ "replies": "number",
+ "text": "string",
+ "ticket": {
+  "kind": "string",
+  "text": "string",
+  "status": "string",
+  "customer": "string",
+  "order_id": "string"
+ },
+ "ticket_id": "string"
+}
+```
+
+### orders_get
+```json
+{
+ "order": {
+  "tz": "string",
+  "total": "number",
+  "customer": "string",
+  "gift_card": "boolean",
+  "final_sale": "boolean",
+  "delivered_at": "string"
+ }
+}
+```
+
+### helpdesk_search
+```json
+{
+ "ticket_ids": [
+  "string"
+ ]
+}
+```
+
+### orders_search
+```json
+{
+ "order_ids": [
+  "string"
+ ]
+}
+```
+
+### payments_get
+```json
+{
+ "credited": "number",
+ "order_id": "string",
+ "paid": "number",
+ "refunded": "number",
+ "remaining": "number"
+}
+```

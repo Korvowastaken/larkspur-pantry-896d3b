@@ -376,7 +376,7 @@ async function complaint(delivery, ctx, c) {
   if (order.final_sale || order.gift_card || order.special) return handoff(ctx, id, 'special', 'special order flag, accounts must review', 'R16', null, orderId, accountsChannel(ctx));
 
   if (intent === 'spoiled' && !/photo|picture|image|attach|pic\b|screenshot/i.test(text) && !(rec(await getTicket(ctx, id)).attachments || []).length) {
-    return ask(ctx, id, 'photo', 'I am sorry your meal was not right. Could you send us a photo of the affected item so we can sort out your store credit?', 'R15');
+    return ask(ctx, id, 'photo', 'I am sorry your meal was not right. Could you send us a photo of the affected item so we can sort out your refund?', 'R15');
   }
 
   // which items
@@ -400,12 +400,16 @@ async function complaint(delivery, ctx, c) {
   if (amount > remaining) return handoff(ctx, id, 'balance', `amount ${eur(ctx, amount)} exceeds remaining ${eur(ctx, remaining)}`, 'R16', null, orderId, accountsChannel(ctx));
 
   const names = hits.map(l => ctx.items.name(l)).join(', ');
-  const type = intent === 'spoiled' ? 'credit' : 'refund';
+  const type = 'refund';
   const office = String(customer || '').startsWith(P.office_customer_prefix);
   const needs = [];
   if (type === 'credit') { needs.push('review'); if (office) needs.push('office'); }
-  else { if (office) needs.push('office'); if (amount >= P.refund_approval_limit) needs.push('accounts'); }
-  const op = { type, ticket: id, order: orderId, amount, reason: `${intent}: ${names}`, items: names, customer, needs, ids: {}, rules: type === 'credit' ? 'R11, R13, R15, R16, R18' : 'R13, R14, R16, R17' };
+  else {
+    if (office) needs.push('office');
+    const missingLimit = P.missing_item_refund_approval_limit;
+    if (amount >= P.refund_approval_limit || (intent === 'missing' && missingLimit != null && amount > missingLimit)) needs.push('accounts');
+  }
+  const op = { type, ticket: id, order: orderId, amount, reason: `${intent}: ${names}`, items: names, customer, needs, ids: {}, rules: intent === 'spoiled' ? 'R13, R15, R16, R17' : intent === 'missing' ? 'R13, R14, R16, R17, R26' : 'R13, R14, R16, R17' };
   return startOp(ctx, op, `${type}:${orderId}:${hits.map(l => norm(ctx.items.name(l))).sort().join('|')}`);
 }
 

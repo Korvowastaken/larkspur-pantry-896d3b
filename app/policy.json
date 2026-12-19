@@ -1,13 +1,14 @@
 {
-  "mold_version": 1,
+  "mold_version": 2,
   "parameters": {
     "complaint_window": 7,
     "refund_approval_limit": 30000,
+    "missing_item_refund_approval_limit": 2000,
     "packing_timezone": "Europe/Dublin",
     "tuesday_delivery_cutoff_day": "Sunday",
     "tuesday_delivery_cutoff_time": "18:00",
     "thursday_delivery_cutoff_day": "Tuesday",
-    "thursday_delivery_cutoff_time": "18:00",
+    "thursday_delivery_cutoff_time": "12:00",
     "saturday_delivery_cutoff_day": "Thursday",
     "saturday_delivery_cutoff_time": "18:00",
     "late_change_offset": 1,
@@ -25,7 +26,7 @@
     "customer_resolution_target": "same day"
   },
   "guard": {
-    "approval_limit": 30000,
+    "approval_limit": 2000,
     "money_tools": {
       "payments_refund": "amount",
       "payments_issue_credit": "amount"
@@ -33,11 +34,11 @@
   },
   "money_unit": "cents",
   "approval": {
-    "limit": 30000,
-    "inclusive_limit_needs_approval": true,
     "channel": "#accounts",
-    "request_tool": "teamchat_request_approval",
-    "decision_kind": "approval.decided"
+    "decision_kind": "approval.decided",
+    "inclusive_limit_needs_approval": false,
+    "limit": 2000,
+    "request_tool": "teamchat_request_approval"
   },
   "replies": {
     "style": "Short, warm and clear. State the actual outcome, the affected delivery when relevant, any missing information and the next step for unresolved cases.",

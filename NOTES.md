@@ -1,6 +1,6 @@
-# Notes (round 7)
-- Live fix: ticket retrieval (helpdesk_get_ticket) now retries up to 6 times on unavailable/timeout/MCP errors via getTicket(); unknown-ticket errors are not retried.
-- Earlier: R2 merge by shared item word, chase matching, R3 hand-off, R22 safety, R13 DST window, R16/R20 accounts channel.
-- Tests: node --test tests/*.test.mjs. No new test added this round.
-- Open: review channel for non-office changes is "customer-care" (guess); allergen policy page shape unseen; discount shapes guessed.
-- Open: other reads still rely on kit retry only.
+# Notes (round 8, change 1.2)
+- R26: missing-item refund > missing_item_refund_approval_limit (2000, exclusive) needs Aoife approval in #accounts; R17 (>=30000) still applies to every card refund.
+- R15: spoiled items with photo now refunded to card (payments_refund), no store credit; photo ask text updated.
+- Thursday cutoff 12:00 comes from policy params (no code change).
+- Tests: node --test tests/*.test.mjs (18 pass). No new test for R26/R15 this round.
+- Open: review channel for non-office changes "customer-care" (guess); allergen policy page shape unseen.
