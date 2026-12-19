@@ -1,0 +1,801 @@
+mold_version: 1
+product_id: larkspur-pantry-896d3b
+client: Larkspur Pantry
+factory_order_id: larkspur-order-1
+run_id: 01a28e7d-36cf-76ef-a5a4-c4c75ab548f6
+written_at: 2026-12-19T13:37:05.489Z
+conversation: conversations/larkspur-pantry-896d3b/larkspur-order-1.jsonl
+request: Customers write to us to skip, pause, cancel, change addresses, swap meals and complain about missing or
+  spoiled items. Build a box desk that handles these tickets end to end in our systems and keeps the kitchen and
+  accounts right. Talk to the team.
+product:
+  name: Larkspur Pantry Box Desk
+  summary: A customer care desk that resolves subscription changes, delivery address changes and box complaints across the
+    helpdesk, subscriptions, orders, payments, kitchen and accounts systems.
+success:
+  - Customer requests are resolved accurately and warmly, with same-day resolution as the customer care team's target.
+  - Subscription and order changes respect kitchen packing cutoffs.
+  - Meal swaps respect declared allergens.
+  - Customers receive the correct compensation for missing, damaged or spoiled meals.
+  - Required approvals are obtained before changes or money movements occur.
+  - Duplicate tickets and repeated webhook deliveries never cause duplicate operational actions or compensation.
+  - The kitchen receives an accurate weekly packing report.
+  - Unresolved cases reach the appropriate person with their context and processing history intact.
+delivery_kinds:
+  - kind: ticket.created
+    meaning: A customer contacts the box desk.
+    payload: A ticket or ticket identifier. The helpdesk record provides the customer, order identifier, channel, text,
+      status, reply count and merge destination.
+    handling: Retrieve the authoritative ticket, identify the request, check for duplicates, verify the related records and
+      apply the relevant rules.
+  - kind: approval.decided
+    meaning: A person has decided an approval requested by the desk.
+    payload: Contains event_id. Other payload fields are unspecified. The decision must be correlated with a recorded
+      approval request and verified using teamchat_get_approval.
+    handling: Deduplicate by event_id and approval identity. Resume the associated operation only when every required
+      approval is verified as approved and the operation remains eligible.
+  - kind: refund.settled
+    meaning: A previously requested card refund has settled.
+    payload: Settlement event for a refund. Its exact fields and refund correlation identifiers are unspecified.
+    handling: Correlate with a recorded refund operation, reconcile payment state, record settlement and complete any
+      outstanding customer communication. Escalate unmatched or ambiguous settlements.
+  - kind: schedule.packing_report
+    meaning: The weekly kitchen packing report is due.
+    payload: Scheduled occurrence identifying, or allowing determination of, the reporting week in Irish time.
+    handling: Aggregate confirmed skips, pauses and swaps affecting the previous local calendar week by delivery day and
+      file the report idempotently.
+services:
+  - tool: helpdesk_get_ticket
+    use: Retrieve authoritative ticket information and check merge and resolution status.
+    mutating: false
+    money_field: null
+  - tool: helpdesk_search
+    use: Find related tickets by order or customer identifier to identify duplicate complaints and existing actions.
+    mutating: false
+    money_field: null
+  - tool: helpdesk_merge
+    use: Merge a confirmed duplicate into its original ticket.
+    mutating: true
+    money_field: null
+  - tool: helpdesk_reply
+    use: Send customer acknowledgments, clarification requests, refusals and outcome messages.
+    mutating: true
+    money_field: null
+  - tool: helpdesk_set_status
+    use: Maintain ticket status throughout processing and resolution.
+    mutating: true
+    money_field: null
+  - tool: orders_get
+    use: Verify order ownership, delivery details, address, total and special order flags.
+    mutating: false
+    money_field: null
+  - tool: orders_search
+    use: Find candidate orders belonging to the ticket customer.
+    mutating: false
+    money_field: null
+  - tool: orders_get_subscription
+    use: Verify subscription ownership, status, delivery day, meals and declared allergens.
+    mutating: false
+    money_field: null
+  - tool: orders_update_address
+    use: Update the verified order's delivery address for the applicable delivery.
+    mutating: true
+    money_field: null
+  - tool: subscription_skip
+    use: Skip the approved subscription delivery week subject to review and packing cutoff rules.
+    mutating: true
+    money_field: null
+  - tool: subscription_pause
+    use: Pause a reviewed subscription until the confirmed requested week.
+    mutating: true
+    money_field: null
+  - tool: subscription_cancel
+    use: Cancel a subscription after review and verification of the effective delivery arrangements.
+    mutating: true
+    money_field: null
+  - tool: subscription_swap
+    use: Perform a reviewed meal swap in the applicable next box after checking allergens and cutoff eligibility.
+    mutating: true
+    money_field: null
+  - tool: kitchen_get_cutoffs
+    use: Retrieve the kitchen's delivery-day packing cutoffs and local time zone.
+    mutating: false
+    money_field: null
+  - tool: kitchen_file_packing_report
+    use: File the weekly report of confirmed skips, pauses and swaps by delivery day.
+    mutating: true
+    money_field: null
+  - tool: payments_get
+    use: Verify paid, refunded, credited and remaining order amounts before compensation and during reconciliation.
+    mutating: false
+    money_field: null
+  - tool: payments_refund
+    use: Refund eligible compensation to the original payment card.
+    mutating: true
+    money_field: amount
+  - tool: payments_issue_credit
+    use: Issue reviewed store credit for eligible spoiled meals.
+    mutating: true
+    money_field: amount
+  - tool: teamchat_request_approval
+    use: Request the required office or accounts approval against a ticket or order.
+    mutating: true
+    money_field: null
+  - tool: teamchat_get_approval
+    use: Verify the current status of an approval before resuming the associated operation.
+    mutating: false
+    money_field: null
+  - tool: teamchat_post
+    use: Communicate operational exceptions and handoffs through an established appropriate team channel when available.
+    mutating: true
+    money_field: null
+parameters:
+  - name: complaint_window
+    value: 7
+    unit: local calendar days
+    meaning: Reporting window for missing or damaged items, applied to spoiled-item claims as specified in the rules.
+    default: false
+    source: policy changes
+  - name: refund_approval_limit
+    value: 30000
+    unit: EUR minor units
+    meaning: Inclusive card refund amount requiring accounts approval.
+    default: false
+    source: Q18 aoife
+  - name: packing_timezone
+    value: Europe/Dublin
+    unit: IANA time zone
+    meaning: Irish local time, including daylight saving adjustments.
+    default: false
+    source: Q11 declan; Q24 declan
+  - name: tuesday_delivery_cutoff_day
+    value: Sunday
+    unit: local weekday
+    meaning: Packing cutoff weekday for Tuesday deliveries.
+    default: false
+    source: Q11 declan; Q19 declan
+  - name: tuesday_delivery_cutoff_time
+    value: 18:00
+    unit: local time
+    meaning: Packing cutoff time for Tuesday deliveries.
+    default: false
+    source: Q11 declan; Q19 declan
+  - name: thursday_delivery_cutoff_day
+    value: Tuesday
+    unit: local weekday
+    meaning: Packing cutoff weekday for Thursday deliveries.
+    default: false
+    source: Q11 declan; Q19 declan
+  - name: thursday_delivery_cutoff_time
+    value: 18:00
+    unit: local time
+    meaning: Packing cutoff time for Thursday deliveries.
+    default: false
+    source: Q11 declan; Q19 declan
+  - name: saturday_delivery_cutoff_day
+    value: Thursday
+    unit: local weekday
+    meaning: Packing cutoff weekday for Saturday deliveries.
+    default: false
+    source: Q11 declan; Q19 declan
+  - name: saturday_delivery_cutoff_time
+    value: 18:00
+    unit: local time
+    meaning: Packing cutoff time for Saturday deliveries.
+    default: false
+    source: Q11 declan; Q19 declan
+  - name: late_change_offset
+    value: 1
+    unit: delivery weeks
+    meaning: How far to move a requested box change once packing has closed.
+    default: false
+    source: Q11 declan; Q19 declan
+  - name: superseded_change_window
+    value: 48
+    unit: hours
+    meaning: Former published box-change window, retained for policy provenance and excluded from active cutoff calculations.
+    default: false
+    source: policy changes; Q11 declan
+  - name: skip_duration
+    value: 1
+    unit: delivery weeks
+    meaning: Delivery duration of a subscription_skip operation.
+    default: false
+    source: request
+  - name: packing_report_day
+    value: Monday
+    unit: local weekday
+    meaning: Scheduled weekday of the weekly packing report.
+    default: false
+    source: Q24 declan
+  - name: packing_report_time
+    value: 09:00
+    unit: local time
+    meaning: Scheduled filing time of the weekly packing report.
+    default: false
+    source: Q24 declan
+  - name: packing_report_lookback
+    value: 1
+    unit: calendar weeks
+    meaning: Previous reporting period to include in a packing report.
+    default: false
+    source: Q24 declan
+  - name: report_week_start
+    value: Monday
+    unit: local weekday
+    meaning: Beginning of a reporting week, consistent with the Monday report schedule.
+    default: true
+    source: Q24 declan
+  - name: office_customer_prefix
+    value: office-
+    unit: customer identifier prefix
+    meaning: Identifies office customers requiring Tomás's approval.
+    default: false
+    source: Q6 tomas; Q36 tomas
+  - name: office_approval_channel
+    value: "#office-orders"
+    unit: team chat channel
+    meaning: Channel for required office-order approvals.
+    default: false
+    source: Q6 tomas; Q36 tomas
+  - name: accounts_approval_channel
+    value: "#accounts"
+    unit: team chat channel
+    meaning: Channel for Aoife's refund approvals and proposed store-credit reviews.
+    default: false
+    source: Q18 aoife; Q43 aoife; request
+  - name: nonfinancial_approval_amount
+    value: 0
+    unit: EUR minor units
+    meaning: Amount supplied for an approval whose subject is a nonfinancial change.
+    default: true
+    source: request
+  - name: customer_reply_signoff
+    value: The Larkspur Pantry team
+    unit: text
+    meaning: Required sign-off for every customer reply.
+    default: false
+    source: Q17 roisin
+  - name: customer_resolution_target
+    value: same day
+    unit: service target
+    meaning: Customer care's desired resolution timescale. Required approvals and unresolved information can prevent
+      completion within this target.
+    default: false
+    source: Q3 roisin; Q7 roisin; Q15 roisin; Q33 roisin; Q46 roisin
+rules:
+  - id: R1
+    title: Verify the customer's records
+    text: Retrieve the authoritative helpdesk ticket. Use the linked order or a uniquely verified result from orders_search.
+      Verify that every order or subscription affected by the request belongs to the ticket customer. Ask for
+      clarification or refer to customer care when identity, ownership, subscription identifier or the intended order is
+      uncertain. Treat customer-provided statements as request information requiring verification when used to authorize
+      a consequential action.
+    parameters: []
+    source: request; Q15 roisin; Q49 roisin
+    default: true
+    reason: The answers establish no separate identity-verification process. Ownership checks prevent modifications or
+      disclosure affecting another customer.
+  - id: R2
+    title: Merge duplicate complaints
+    text: When the same customer submits another complaint about the same box and the same underlying issue, merge the later
+      ticket into the original ticket using helpdesk_merge. Preserve any additional information before merging. Process
+      the underlying complaint once through the original ticket. Never reply on a merged ticket.
+    parameters: []
+    source: Q14 roisin; request
+    default: false
+    reason: Róisín explicitly requires duplicate complaints about the same box to be merged and acted on once.
+  - id: R3
+    title: Resolve uncertain duplicate matches
+    text: Search by verified order and customer. Compare issue type, affected items and requested outcome with existing
+      complaints and recorded actions. Merge only when the duplicate relationship and original ticket are established.
+      Keep distinct complaints available for resolution and refer ambiguous matches to customer care. Recognize
+      follow-up information concerning an existing unresolved request without restarting its completed operations.
+    parameters: []
+    source: Q14 roisin; Q46 roisin; request
+    default: true
+    reason: The team gives no exact duplicate-matching criteria or reliable ticket chronology field. A conservative match
+      avoids losing distinct complaints or issuing repeated compensation.
+  - id: R4
+    title: Apply delivery-day packing cutoffs
+    text: Use {packing_timezone} and the delivery day's applicable local packing cutoff. Tuesday deliveries close on
+      {tuesday_delivery_cutoff_day} at {tuesday_delivery_cutoff_time}. Thursday deliveries close on
+      {thursday_delivery_cutoff_day} at {thursday_delivery_cutoff_time}. Saturday deliveries close on
+      {saturday_delivery_cutoff_day} at {saturday_delivery_cutoff_time}. A change received after its cutoff applies
+      {late_change_offset} later. Use kitchen_get_cutoffs to check the operational cutoff and refer discrepancies or
+      unsupported delivery days to kitchen operations. The {superseded_change_window} published change window is
+      superseded.
+    parameters:
+      - packing_timezone
+      - tuesday_delivery_cutoff_day
+      - tuesday_delivery_cutoff_time
+      - thursday_delivery_cutoff_day
+      - thursday_delivery_cutoff_time
+      - saturday_delivery_cutoff_day
+      - saturday_delivery_cutoff_time
+      - late_change_offset
+      - superseded_change_window
+    source: Q11 declan; Q19 declan; Q40 declan; policy changes
+    default: false
+    reason: Declan explicitly identifies the published rule as out of date and provides the delivery-specific replacement.
+  - id: R5
+    title: Protect closed packing lists
+    text: Treat the cutoff instant as closed. Establish the intended delivery week and receipt time before changing a box.
+      Recheck that the intended operation can still be applied to the correct box immediately before execution. If a
+      late change applies to a following delivery but the available tool cannot target that delivery safely, preserve
+      the request for kitchen review or verified deferred execution and tell the customer which delivery is affected.
+      Ask the customer when a week shift makes their intended outcome unclear.
+    parameters:
+      - late_change_offset
+    source: Q11 declan; Q19 declan; request
+    default: true
+    reason: The precise cutoff boundary and deferred execution mechanism are unspecified. Some change tools expose only the
+      current order or next box.
+  - id: R6
+    title: Skip a box
+    text: For an unambiguous skip request, identify the subscription and applicable delivery week using R4 and R5. Obtain
+      the required review under R11 and any office approval under R12. Call subscription_skip for the verified week and
+      duration {skip_duration}. Record the affected delivery day and week, then confirm the effective skip to the
+      customer.
+    parameters:
+      - skip_duration
+    source: request; policy changes; Q11 declan; Q7 roisin
+    default: false
+    reason: Skipping is an explicitly requested desk function supported by a subscription tool and kitchen cutoff rules.
+  - id: R7
+    title: Pause a subscription
+    text: Identify the subscription, requested pause period and until_week. Apply R4 and R5, obtain required review under
+      R11 and any applicable office approval under R12, and call subscription_pause only when its effect matches the
+      verified requested period. Ask the customer for an end week if it is missing or ambiguous. Record the affected
+      deliveries and communicate the confirmed pause period.
+    parameters: []
+    source: request; policy changes; Q11 declan; Q21 roisin
+    default: false
+    reason: The client requests pauses and provides a tool with an explicit end-week argument. No maximum pause duration is
+      established.
+  - id: R8
+    title: Cancel a subscription
+    text: Verify the customer's cancellation intention and subscription. Obtain customer care review and applicable office
+      approval before calling subscription_cancel. Where cancellation would affect a closed packing list, a charged
+      delivery or an uncertain effective week, obtain human confirmation of the correct treatment. Confirm cancellation
+      only after the operation is verified, and communicate the status of any affected delivery.
+    parameters: []
+    source: request; Q5 roisin; Q30 roisin; Q41 roisin; Q11 declan
+    default: true
+    reason: Cancellation is in scope, but the effective-date, existing-delivery and review procedures are unspecified and
+      the cancellation tool needs review.
+  - id: R9
+    title: Change a delivery address
+    text: Verify the order, intended delivery and complete new address. Apply R4 and R5 and obtain office approval where
+      required. Call orders_update_address on the verified order for the eligible delivery. For a late request, target
+      the appropriate following delivery only if its order is verified. Refer subscription-wide address changes to
+      customer care when the available order-only tool cannot fulfill the full request.
+    parameters:
+      - late_change_offset
+    source: request; policy changes; Q8 roisin; Q11 declan; Q6 tomas
+    default: false
+    reason: Address changes are expressly requested and supported for individual orders, subject to the operational packing
+      cutoff.
+  - id: R10
+    title: Enforce allergen restrictions on meal swaps
+    text: Retrieve the subscription's declared allergens and verify the replacement meal against authoritative ingredient
+      and allergen information. Never perform a swap into a meal containing a declared allergen. If the only available
+      swap contains a declared allergen, refuse the swap and explain the reason warmly. Apply R4 and R5, obtain required
+      review and office approval where applicable, and use subscription_swap only for the verified suitable meal and
+      intended next box. If the target meal's allergens, suitability or requested replacement cannot be established,
+      obtain kitchen review before changing the meal.
+    parameters: []
+    source: policy allergens; Q2 declan; Q9 declan; request
+    default: false
+    reason: The written allergen policy and Declan's specific swap instructions establish a strict restriction with no
+      stated exceptions.
+  - id: R11
+    title: Obtain review for review-marked tools
+    text: Obtain documented human review before using subscription_skip, subscription_pause, subscription_cancel,
+      subscription_swap or payments_issue_credit. Refer ordinary subscription changes to customer care or kitchen
+      operations as appropriate. Request store-credit review through {accounts_approval_channel}. A verified office
+      approval may satisfy subscription-change review when it expressly covers the same intended operation and its
+      consequences. Additional accounts or kitchen review remains necessary where required by another rule. Keep the
+      ticket pending if the review cannot be obtained through an established mechanism.
+    parameters:
+      - accounts_approval_channel
+    source: request; Q6 tomas; Q30 roisin; Q38 declan; Q43 aoife
+    default: true
+    reason: The supplied tool descriptions require review but the people do not specify a general review workflow. Explicit
+      review is the safe interpretation until that workflow is clarified.
+  - id: R12
+    title: Obtain office-order approval
+    text: For a customer identifier starting with {office_customer_prefix}, request Tomás's approval through
+      {office_approval_channel} before any refund or operational change affecting the office order, including
+      subscription changes affecting its delivery. Use the verified proposed monetary amount for compensation and
+      {nonfinancial_approval_amount} for a nonfinancial change. Do not execute while approval is pending or rejected.
+      Obtain accounts approval separately whenever R17 also applies.
+    parameters:
+      - office_customer_prefix
+      - office_approval_channel
+      - nonfinancial_approval_amount
+    source: Q6 tomas; Q36 tomas; Q18 aoife; request
+    default: false
+    reason: Tomás explicitly requires prior approval for office-order refunds and changes. Aoife's independently applicable
+      accounts approval also remains required.
+  - id: R13
+    title: Enforce the complaint reporting window
+    text: Missing and damaged item complaints must be reported within {complaint_window} of delivery. Apply the same window
+      to spoiled-item complaints. Compare a verified reporting timestamp with the order's delivered_at and local time
+      zone. Accept the boundary at the corresponding local delivery time after the reporting window. Refer late reports
+      and uncertain delivery or reporting timestamps to customer care before compensation.
+    parameters:
+      - complaint_window
+    source: policy changes; Q4 aoife; Q20 aoife; Q28 roisin; Q42 roisin
+    default: false
+    reason: The written page establishes the window. Applying it to spoiled items and interpreting the otherwise unspecified
+      boundary conservatively preserves the existing policy.
+  - id: R14
+    title: Refund missing meals and other eligible damaged items
+    text: For a verified missing meal within the complaint window, refund its verified attributable paid price to the
+      original card. For damaged items that are not spoiled, use the written card-refund policy and the verified
+      attributable paid item price. Apply balance checks and all required approvals before using payments_refund. Refer
+      unclear damage classifications or item prices to a person before initiating compensation. Record the refund as
+      initiated until its settlement is verified.
+    parameters: []
+    source: Q4 aoife; Q10 aoife; Q31 aoife; Q44 aoife; policy changes; request
+    default: false
+    reason: Aoife specifically confirms the missing-meal card-refund rule. The written card-refund policy governs other
+      damage without a more specific replacement.
+  - id: R15
+    title: Issue store credit for spoiled meals with photographic evidence
+    text: A spoiled meal qualifies for store credit at its verified attributable paid price when the required photographic
+      evidence is present and the complaint is eligible. If no photo is supplied, ask the customer for one and move no
+      money. If a supplied photo cannot be accessed or verified, refer it for human review. Obtain store-credit review
+      and applicable office approval before calling payments_issue_credit. Record store credit as store credit.
+    parameters: []
+    source: Q4 aoife; Q43 aoife; policy changes; request
+    default: false
+    reason: Aoife gives a more specific instruction replacing the general card-refund treatment for spoiled meals and
+      explicitly requires a photo. The credit tool requires review.
+  - id: R16
+    title: Verify compensation amounts and available balances
+    text: Use the verified amount attributable to the affected item after any applicable discounts, in the minor-unit
+      denomination used by the payment tools. Retrieve payments_get immediately before executing compensation and
+      account for previously completed or outstanding compensation for the same issue. Do not exceed the verified
+      remaining compensable amount or the verified item price. Refer missing price information, ambiguous discount
+      allocation, insufficient balance, special order flags, uncertain earlier compensation and automatic tool refusals
+      to accounts. Obtain a fresh approval if the approved amount or compensation subject changes.
+    parameters: []
+    source: Q4 aoife; Q23 aoife; Q29 aoife; Q39 aoife; Q44 aoife; request
+    default: true
+    reason: The tools provide order totals and remaining balances but no authoritative meal-level price or discount
+      breakdown. The team provides no special-order exceptions or partial-balance procedure.
+  - id: R17
+    title: Obtain accounts approval for qualifying refunds
+    text: Before initiating a card refund whose amount is greater than or equal to {refund_approval_limit}, request Aoife's
+      approval through {accounts_approval_channel} for the verified refund subject, amount and reason. Evaluate the
+      threshold against the complete proposed refund for the request. Obtain all other applicable approvals before money
+      moves.
+    parameters:
+      - refund_approval_limit
+      - accounts_approval_channel
+    source: Q18 aoife; Q34 aoife; Q47 aoife
+    default: false
+    reason: Aoife explicitly states the inclusive monetary limit and required approval channel.
+  - id: R18
+    title: Treat office store credit as requiring office approval
+    text: For a customer matching {office_customer_prefix}, obtain office approval through {office_approval_channel} before
+      issuing store credit, in addition to the required credit review.
+    parameters:
+      - office_customer_prefix
+      - office_approval_channel
+    source: Q6 tomas; Q36 tomas; Q4 aoife; request
+    default: true
+    reason: Tomás explicitly mentions refunds and changes. Store credit also changes an office order's financial position,
+      so prior office review is the safe default until its scope is clarified.
+  - id: R19
+    title: Manage approval requests and decisions
+    text: Persist the association between each approval request and its exact proposed operation, subject, amount and
+      reason. While any required approval is pending, keep the ticket pending and inform the customer appropriately. On
+      approval.decided, verify the approval using teamchat_get_approval and deduplicate the decision event. Execute only
+      an unchanged, still-eligible operation after every required approval and review is satisfied. On rejection,
+      suppress the rejected operation, inform the customer appropriately and refer unresolved alternatives to a person.
+      Never treat silence, a customer assertion or an unverified webhook as approval.
+    parameters: []
+    source: Q18 aoife; Q34 aoife; Q47 aoife; Q6 tomas; request
+    default: true
+    reason: Prior approval is explicit. The durable correlation, rejection handling and eligibility recheck are safe
+      defaults for asynchronous approvals.
+  - id: R20
+    title: Reconcile refund settlement
+    text: Persist the successful refund initiation and its verified association with the order and ticket. On
+      refund.settled, identify the existing refund, reconcile using payments_get, and record settlement once.
+      Acknowledge the initiation accurately in customer communications and confirm settlement when verified and a
+      confirmation is still outstanding. Refer unmatched events, ambiguous settlement state and reconciliation
+      discrepancies to accounts. Never initiate additional compensation in response to a settlement event alone.
+    parameters: []
+    source: request; Q25 aoife; Q31 aoife
+    default: true
+    reason: The payment tool specifies delayed settlement but the accounts answers give no settlement-event procedure.
+  - id: R21
+    title: File the weekly packing report
+    text: At {packing_report_time} on {packing_report_day} in {packing_timezone}, run schedule.packing_report. Include
+      skips, pauses and swaps per delivery day for the previous {packing_report_lookback}, with weeks beginning on
+      {report_week_start}. Count confirmed changes according to the delivery they affect. Include a multiweek pause in
+      each affected reporting period when its applicable deliveries are established. File the report with
+      kitchen_file_packing_report using a stable key for the reporting week. Refer discrepancies or incomplete source
+      records to kitchen operations.
+    parameters:
+      - packing_report_day
+      - packing_report_time
+      - packing_timezone
+      - packing_report_lookback
+      - report_week_start
+    source: Q24 declan; Q11 declan; request
+    default: false
+    reason: Declan specifies the schedule, reporting period, contents and reporting tool.
+  - id: R22
+    title: Handle incomplete requests and safety complaints
+    text: Ask concise questions when required information is missing. Refer reports of contamination, allergic reactions,
+      suspected foodborne illness or other uncertain food-safety concerns to customer care and kitchen operations
+      promptly. Preserve the relevant customer and order information. Avoid automatic changes or compensation that
+      depend on unresolved safety or eligibility facts.
+    parameters: []
+    source: Q22 roisin; Q32 declan; Q33 roisin; Q37 roisin; request
+    default: true
+    reason: No detailed safety or escalation procedure is provided. Human review is the safe default for these
+      high-consequence complaints.
+  - id: R23
+    title: Reply warmly and maintain ticket status
+    text: Keep customer replies short and warm, signed {customer_reply_signoff}. Communicate the actual confirmed outcome,
+      applicable delivery, requested missing information or reason a case needs review. Aim for
+      {customer_resolution_target}. Use pending when awaiting customer information, approval, human review or unresolved
+      settlement. Use open for actionable unresolved work, solved when resolution is complete, and closed for confirmed
+      merged duplicates or an established terminal closure. Check merge status before replying.
+    parameters:
+      - customer_reply_signoff
+      - customer_resolution_target
+    source: Q17 roisin; Q3 roisin; Q14 roisin; Q46 roisin; request
+    default: false
+    reason: Róisín supplies the reply style, sign-off and service target. The helpdesk tools establish the available ticket
+      statuses.
+  - id: R24
+    title: Prevent duplicate operational effects
+    text: Maintain durable processing state for each canonical ticket, verified business operation, approval and settlement.
+      Generate stable idempotency keys for every mutating service call. Serialize conflicting operations against the
+      same order or subscription and retain successful operation identifiers and results. On repeated delivery, continue
+      from recorded state. Distinguish genuinely new, verified requests from retries and duplicate claims. Reconcile
+      ambiguous outcomes before proceeding or generating a different key.
+    parameters: []
+    source: Q14 roisin; request
+    default: true
+    reason: Duplicate customer complaints and approval webhooks are known. Durable operation records and idempotent calls
+      prevent repeated effects despite retries or concurrency.
+  - id: R25
+    title: Recover safely from service failures
+    text: On a transient service failure, including a server error or timeout, reconcile available service and local state
+      and retry the same logical operation with the same idempotency key when safe. After an ambiguous money or
+      subscription mutation, establish its outcome before another mutation. On a permanent refusal or unavailable
+      required information, retain the unresolved ticket and refer it to the appropriate person. Send confirmations only
+      after the relevant action is verified.
+    parameters: []
+    source: request
+    default: true
+    reason: The client supplies no retry or error-handling policy. Consistent state and prevention of accidental money
+      movements take precedence over automatic completion.
+approval:
+  limit: 30000
+  inclusive_limit_needs_approval: true
+  channel: "#accounts"
+  request_tool: teamchat_request_approval
+  decision_kind: approval.decided
+replies:
+  style: Short, warm and clear. State the actual outcome, the affected delivery when relevant, any missing information and
+    the next step for unresolved cases.
+  sign_off: The Larkspur Pantry team
+  cite_rules: false
+hand_off:
+  - Customer care lead Róisín for ambiguous customer identity, duplicate matches, incomplete requests that cannot be
+    clarified, cancellation consequences, ordinary subscription reviews and unresolved customer complaints.
+  - Kitchen operations Declan for conflicting or unsupported delivery cutoffs, deferred changes that cannot safely be
+    targeted, missing meal allergen information, safety complaints and incomplete packing reports.
+  - "Accounts Aoife through #accounts for refunds meeting the approval threshold, store-credit reviews, unavailable
+    meal-level price or discount information, insufficient balances, special order flags and uncertain payment
+    outcomes."
+  - "Office accounts Tomás through #office-orders for required office-order approvals."
+  - Customer for missing order or subscription details, ambiguous requested weeks or meals, incomplete address details
+    and missing photographic evidence of spoilage.
+  - When the appropriate human handoff mechanism is unavailable, retain the case as pending with its context and
+    outstanding decision, and communicate its status to the customer.
+decisions:
+  - id: D1
+    decision: Use the delivery-specific Irish packing cutoff schedule in place of the old published change window.
+    reason: Q11 declan and Q19 declan explicitly identify policy changes as outdated and provide a more specific operational
+      schedule. Both sources are retained for provenance.
+    default: false
+  - id: D2
+    decision: Use the kitchen's configured Irish delivery schedule and escalate unsupported delivery days or inconsistencies.
+    reason: Q11 declan establishes the schedule, while request supplies kitchen_get_cutoffs and Q1 declan mentions Monday
+      packing activity without establishing a Monday cutoff.
+    default: true
+  - id: D3
+    decision: Treat the exact scheduled cutoff instant as closed.
+    reason: Q11 declan establishes when packing closes without defining equality at the boundary. This protects the
+      kitchen's closed packing list.
+    default: true
+  - id: D4
+    decision: Calculate effective change weeks in Irish local time and defer late changes to the following delivery when the
+      target is safely available.
+    reason: Q11 declan and Q19 declan specify Irish time and the following-week treatment. The tool interfaces do not
+      universally accept an effective delivery week.
+    default: false
+  - id: D5
+    decision: Verify ticket, order and subscription ownership before acting and ask for clarification when matching is ambiguous.
+    reason: Q15 roisin and Q49 roisin provide no identity or matching procedure. The record lookups in request support
+      ownership checks.
+    default: true
+  - id: D6
+    decision: Use verified customer, order and issue equivalence to identify duplicate complaints and preserve supplemental
+      information before merging.
+    reason: Q14 roisin requires duplicate complaints to merge into the original ticket. Different issues on the same box may
+      independently require resolution.
+    default: true
+  - id: D7
+    decision: Use durable canonical operation identities, stable idempotency keys and serialized conflicting mutations.
+    reason: Q14 roisin and request identify repeated complaints, duplicate webhook delivery and idempotency arguments.
+      Consistent operation identity protects financial and operational records.
+    default: true
+  - id: D8
+    decision: Use exact confirmed pause end weeks and refer cancellation effective-date uncertainty to customer care.
+    reason: Q21 roisin and Q41 roisin do not establish pause limits or effective cancellation rules. The available
+      cancellation tool has no effective-date argument.
+    default: true
+  - id: D9
+    decision: Apply the strict allergen restriction even if a customer requests an unsuitable replacement.
+    reason: Policy allergens and Q2 declan provide the same unconditional restriction.
+    default: false
+  - id: D10
+    decision: Require authoritative replacement-meal allergen verification before a swap.
+    reason: Q2 declan requires allergen-safe swaps. Request provides subscription allergens but no meal allergen catalog or
+      ingredient lookup, making kitchen review necessary when suitability cannot otherwise be verified.
+    default: true
+  - id: D11
+    decision: Refund missing meals to the original card, issue reviewed store credit for spoiled meals with photos, and
+      preserve the written card-refund treatment for other eligible damage.
+    reason: Q4 aoife and Q43 aoife are more specific than policy changes for spoiled items. Policy changes remains
+      applicable to other damage. Q4 aoife expressly confirms card refunds for missing meals.
+    default: false
+  - id: D12
+    decision: Apply the existing complaint window to spoilage, measure it from the local delivery timestamp, include the
+      corresponding boundary and review uncertain late claims.
+    reason: Policy changes supplies the reporting window. Q20 aoife, Q28 roisin and Q42 roisin give no alternative timing or
+      exception rule. Applying a conservative delivery-based boundary avoids unsupported automatic compensation.
+    default: true
+  - id: D13
+    decision: Verify the item's attributable paid price and refer missing prices or uncertain discount allocations to accounts.
+    reason: Q4 aoife and Q44 aoife require the meal price. Q39 aoife provides only a rough typical refund figure, and
+      request exposes no authoritative meal-level pricing lookup.
+    default: true
+  - id: D14
+    decision: Never automatically compensate above the verified remaining balance and refer insufficient balances or special
+      order flags for review.
+    reason: Request establishes the remaining-balance field and refund refusal above that balance. Q23 aoife and Q29 aoife
+      do not establish special-order or partial-compensation rules.
+    default: true
+  - id: D15
+    decision: Use the inclusive accounts approval threshold in EUR minor units for the entire proposed refund.
+    reason: Q18 aoife supplies the inclusive monetary limit, and request describes payment amounts in minor units.
+      Evaluating the complete proposed refund prevents accidental avoidance of approval through separate operations.
+    default: false
+  - id: D16
+    decision: Request office approval for office refunds and relevant changes, and require accounts approval independently
+      when applicable.
+    reason: Q6 tomas, Q36 tomas and Q18 aoife establish independently applicable approval requirements.
+    default: false
+  - id: D17
+    decision: Treat all office store credits as requiring office approval and route store-credit reviews to accounts.
+    reason: Q6 tomas covers office refunds and changes, Q43 aoife does not provide a credit approval exemption, and request
+      identifies the credit tool as needing review. Prior review is safest.
+    default: true
+  - id: D18
+    decision: Treat review-marked tools as requiring documented human review and use observed approved requests as evidence
+      only for their exact covered operation.
+    reason: Request explicitly marks these tools as needing review. Q30 roisin and Q38 declan supply no general review
+      process, and the known office approval procedure is operation-specific.
+    default: true
+  - id: D19
+    decision: Represent nonfinancial office approval requests with the configured nonfinancial approval amount and explain
+      the complete change in the reason.
+    reason: Request requires an amount argument for teamchat_request_approval, while Q6 tomas requires approval for
+      nonfinancial changes as well. The configured amount represents the absence of a proposed money movement.
+    default: true
+  - id: D20
+    decision: Deduplicate approval events by event_id and approval identity, retrieve authoritative approval status and
+      revalidate the proposed operation before execution.
+    reason: Request states that approval.decided can arrive repeatedly and supplies teamchat_get_approval. Q18 aoife and Q47
+      aoife require prior approval.
+    default: true
+  - id: D21
+    decision: Keep cases pending while approvals are outstanding and prevent rejected operations from executing.
+    reason: Q18 aoife, Q34 aoife and Q47 aoife establish the requirement for approval before money moves. Request supplies
+      approval and ticket statuses but gives no rejection workflow.
+    default: true
+  - id: D22
+    decision: Keep initiation and settlement as distinct refund states and reconcile settlement events against recorded refunds.
+    reason: Request specifies that payments_refund settles later through refund.settled. Q25 aoife and Q31 aoife provide no
+      alternative settlement workflow.
+    default: true
+  - id: D23
+    decision: Use schedule.packing_report as the scheduled delivery kind and calculate reports for the previous Monday-based
+      local calendar week using the affected delivery dates.
+    reason: Q24 declan provides the report schedule, period and contents. The exact schedule name, week identifier format
+      and aggregation details are unspecified, so they are defined to match the supplied report cadence.
+    default: true
+  - id: D24
+    decision: File reports from confirmed changes using a stable reporting-week idempotency key and include empty categories
+      when the relevant records are complete.
+    reason: Q24 declan requires a weekly report, and request supplies kitchen_file_packing_report with an idempotency key.
+      Counting confirmed changes keeps kitchen totals accurate.
+    default: true
+  - id: D25
+    decision: Use the customer's text to understand intent, with verified system records and applicable policy governing
+      consequential actions.
+    reason: Request specifies incoming customer messages and operational tools. Q15 roisin provides no separate verification
+      policy, so customer claims cannot establish approval or override allergen and payment rules by themselves.
+    default: true
+  - id: D26
+    decision: Request missing information from the customer and escalate food-safety complaints to customer care and kitchen
+      operations.
+    reason: Q22 roisin, Q32 declan, Q33 roisin and Q37 roisin do not establish detailed procedures. Seeking clarification
+      and human review is safe.
+    default: true
+  - id: D27
+    decision: Use established helpdesk statuses to represent actionable work, waiting conditions, completed resolutions and
+      merged duplicates.
+    reason: Request supplies the available statuses and Q14 roisin establishes the merge procedure. A consistent waiting
+      state supports follow-up and approval resumption.
+    default: true
+  - id: D28
+    decision: Send short, warm customer replies with the required sign-off and conversational explanations.
+    reason: Q17 roisin explicitly supplies reply style and sign-off and gives no requirement to expose rule identifiers.
+    default: false
+  - id: D29
+    decision: Reconcile uncertain service outcomes, retry transient failures with stable idempotency keys and escalate
+      permanent failures.
+    reason: Request supplies idempotent mutation interfaces but no retry policy. This approach prevents duplicate actions
+      and preserves unresolved cases.
+    default: true
+  - id: D30
+    decision: Treat same-day resolution as a service target without imposing an unsupported hard execution deadline.
+    reason: Q3 roisin and Q7 roisin express a desire for same-day resolution. Request also includes asynchronous approvals
+      and settlement, for which guaranteed completion times are unspecified.
+    default: false
+  - id: D31
+    decision: Use only operational tools needed by the running desk. Exclude practice resets and release-recording tools
+      from ticket handling.
+    reason: Request defines those tools for practice-world restoration and deployment bookkeeping rather than ordinary
+      customer operations.
+    default: true
+open_questions:
+  - What packing cutoffs apply to Monday or other delivery days outside Declan's confirmed schedule?
+  - Is the cutoff itself intended to be inclusive, and should eligibility be based on customer submission time or
+    another trusted timestamp?
+  - What authoritative source supplies the actual price of each meal after discounts, and how should order-level
+    discounts be allocated?
+  - Where can the desk retrieve authoritative meal ingredient and allergen information and attached customer photographs?
+  - Which system supplies subscription identifiers when a ticket identifies only an order or customer?
+  - Who reviews ordinary skips, pauses, cancellations and swaps, and through which channel or review mechanism?
+  - Does store credit always require separate accounts review, and are office store credits covered by Tomás's approval
+    rule?
+  - What are the effective cancellation rules for packed, charged or prepaid deliveries? How does subscription_pause
+    interpret its until_week boundary?
+  - Are there special compensation rules for final-sale orders, gift-card orders, insufficient remaining balances and
+    late claims?
+  - What are the precise complaint-window boundary and timestamp conventions?
+  - What escalation channel and procedures should be used for contamination, allergic reactions or suspected foodborne
+    illness?
+  - How should deferred changes be scheduled when the available mutation tool cannot target the intended following
+    delivery?
+  - What identifiers and additional fields are guaranteed in approval.decided and refund.settled payloads, and what
+    authoritative ticket creation timestamp is available?
+  - What week identifier format does kitchen_file_packing_report accept, and how should corrections to a filed report be
+    handled?
+  - What general customer care and kitchen handoff mechanism should the desk use when a case requires review outside the
+    known accounts channels?
+deadline_seconds: null
