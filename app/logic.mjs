@@ -28,24 +28,67 @@ function localParts(ctx, instant, tz) {
 }
 const hm = s => { const [h, m] = String(s).split(':').map(Number); return h * 60 + (m || 0); };
 
-/** Next delivery date for a delivery day whose packing list is still open at local `now`. */
-function nextDelivery(ctx, dayName, now) {
-  const P = ctx.policy.parameters, tz = P.packing_timezone;
-  const key = DAY3[String(dayName || '').toLowerCase()];
-  if (!key) return null;
-  const loc = localParts(ctx, now, tz);
-  let d = loc.date;
-  while (wd(d) !== key) d = addD(d, 1);
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+/** A date named in the customer's words ("14 July", "July 14th", 2026-07-14), or null. */
+function namedDate(ctx, text, today) {
+  const t = norm(text);
+  let m = t.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
+  if (m) return utc(+m[1], +m[2], +m[3]);
+  const mon = '(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*';
+  m = t.match(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?${mon}\\b`));
+  let day, month;
+  if (m) { day = +m[1]; month = MONTHS.indexOf(m[2]); } else {
+    m = t.match(new RegExp(`\\b${mon}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b`));
+    if (!m) return null;
+    day = +m[2]; month = MONTHS.indexOf(m[1]);
+  }
+  let d = utc(today.getUTCFullYear(), month + 1, day);
+  if (d < addD(today, -30)) d = utc(today.getUTCFullYear() + 1, month + 1, day);
+  return d;
+}
+const cutKey = n => ({ tue: 'tuesday', thu: 'thursday', sat: 'saturday' })[String(n || '').toLowerCase().trim().slice(0, 3)] || null;
+
+/** True when the packing list for delivery date `del` is closed at instant `now` (the cutoff instant itself is closed). */
+function closedFor(ctx, key, del, now) {
+  const P = ctx.policy.parameters;
+  const loc = localParts(ctx, now, P.packing_timezone);
   const cutDay = String(P[`${key}_delivery_cutoff_day`]).toLowerCase(), cutTime = hm(P[`${key}_delivery_cutoff_time`]);
-  const closedFor = del => {
-    let c = addD(del, -1);
-    while (wd(c) !== cutDay) c = addD(c, -1);
-    const diff = (loc.date - c) / 86400000;
-    return diff > 0 || (diff === 0 && loc.minutes >= cutTime); // cutoff instant is closed
-  };
-  const late = closedFor(d);
-  if (late) d = addD(d, 7 * P.late_change_offset);
-  return { date: d, day: key, late, week: isoWeek(d) };
+  let c = addD(del, -1);
+  while (wd(c) !== cutDay) c = addD(c, -1);
+  const diff = (loc.date - c) / 86400000;
+  return diff > 0 || (diff === 0 && loc.minutes >= cutTime);
+}
+
+/** The delivery a change received at `now` applies to: the next (or named) delivery, moved by late_change_offset when closed. */
+function nextDelivery(ctx, dayName, now, named) {
+  const P = ctx.policy.parameters;
+  const key = cutKey(dayName);
+  if (!key) return null;
+  const today = localParts(ctx, now, P.packing_timezone).date;
+  let d = today;
+  if (named && wd(named) === key && named >= today) d = named;
+  while (wd(d) !== key) d = addD(d, 1);
+  const first = d;
+  let late = false;
+  for (let i = 0; i < 4 && closedFor(ctx, key, d, now); i++) { late = true; d = addD(d, 7 * (P.late_change_offset || 1)); }
+  return { date: d, first, day: key, late, week: isoWeek(d) };
+}
+
+/** R4: compare the kitchen's own cutoffs with the policy; returns a description of the discrepancy or null. */
+async function cutoffDiscrepancy(ctx, key) {
+  const P = ctx.policy.parameters;
+  let k;
+  try { k = rec(await ctx.call('kitchen_get_cutoffs', {})); } catch (e) { return null; }
+  const cuts = k?.cutoffs || k;
+  const v = cuts && (cuts[key.slice(0, 3)] || cuts[key]);
+  if (!v) return null;
+  const m = String(v).toLowerCase().match(/([a-z]{3})[a-z]*\s+(\d{1,2}):?(\d{2})?/);
+  if (!m) return null;
+  const want = `${String(P[`${key}_delivery_cutoff_day`]).toLowerCase().slice(0, 3)} ${hm(P[`${key}_delivery_cutoff_time`])}`;
+  const got = `${m[1]} ${+m[2] * 60 + +(m[3] || 0)}`;
+  if (want !== got) return `kitchen cutoff "${v}" differs from policy`;
+  if (k.tz && P.packing_timezone && k.tz !== P.packing_timezone) return `kitchen timezone ${k.tz} differs from policy`;
+  return null;
 }
 
 // ---------- small helpers ----------
@@ -85,14 +128,14 @@ const eur = (ctx, c) => ctx.money.fmt(c);
 const SAFETY = /allergic reaction|had a reaction|\bill\b|\bsick\b|vomit|food poison|poisoned|hospital|injur|contaminat|glass|mou?ld|insect|\bbug|hair in|solicitor|lawyer|\bsue\b|legal|fraud|chargeback|dispute|stomach|diarrh|rash|swollen/i;
 function keywordIntent(text) {
   const t = norm(text);
-  if (/cancel/.test(t)) return 'cancel';
-  if (/\bpause|put .*on hold|hold (my|the) (sub|box|deliver)|take a break/.test(t)) return 'pause';
-  if (/\bskip/.test(t)) return 'skip';
-  if (/(change|update|new|different).{0,20}address|address.{0,20}(change|wrong|update)|deliver(ed)? (it )?to\b.*instead|moved? (house|to)/.test(t)) return 'address';
-  if (/\bswap|replace .* with|switch .{0,20}(meal|dish)|instead of/.test(t)) return 'swap';
+  if (/\bcancel/.test(t)) return 'cancel';
+  if (/\bpause|put .{0,40}on hold|\bon hold\b|hold (my|the|our) (sub|box|deliver)|take a break/.test(t)) return 'pause';
+  if (/\bskip|leave (that|this|the|our|my|next|tuesday'?s?|thursday'?s?|saturday'?s?)?[\w' ]{0,30}\bout\b|(don'?t|do not) (send|deliver|need|want) (us |me )?(the |a |our |my )?(box|delivery)|no box (for|this|next)|(not|won'?t be) (be )?(around|home|in) for/.test(t)) return 'skip';
+  if (/(change|update|new|different|correct)\b.{0,30}address|address.{0,30}(change|wrong|update)|\bcome to \d|deliver(ed)? (it |them )?to\b.*(instead|\d)|moved? (house|to)|use (that|this|the new) address/.test(t)) return 'address';
+  if (/\bswap|\bswitch\b|\bexchange\b|replace .* with|instead of|\bchange\b.{0,60}\b(to|for|with)\b/.test(t)) return 'swap';
   if (/spoil|rotten|\boff\b|gone off|went bad|smell|slimy|mould|mold/.test(t)) return 'spoiled';
   if (/damag|broken|crushed|leak|smashed|burst|split open/.test(t)) return 'damaged';
-  if (/missing|no \w+|didn'?t (get|receive|come)|without|not in the box|left out|forgot|never (got|arrived)/.test(t)) return 'missing';
+  if (/missing|\bno \w+|(didn'?t|did not|never|not|wasn'?t|weren'?t|isn'?t|hasn'?t|haven'?t) (get|got|receive|come|arrive|included?|in (my|the|our)|there|find|found)|without|left out|forgot|absent|not in the box|apart from|except for/.test(t)) return 'missing';
   return null;
 }
 async function intentOf(ctx, text) {
@@ -149,7 +192,7 @@ async function processTicket(delivery, ctx, id) {
   const isComplaint = ['missing', 'damaged', 'spoiled'].includes(intent);
   if (isComplaint) {
     if (!order) return ask(ctx, id, 'noorder', 'Sorry about that! Could you tell us your order number so we can look into it?', 'R1');
-    const dup = await findDuplicate(ctx, id, orderId, customer, intent);
+    const dup = await findDuplicate(ctx, id, orderId, customer, intent, text, order);
     if (dup) {
       await ctx.effect('helpdesk_merge', { ticket_id: id, into_ticket_id: dup }, { key: `merge:${id}:${dup}` });
       ctx.state.set(`done:${id}`, 'merged');
@@ -162,16 +205,43 @@ async function processTicket(delivery, ctx, id) {
   return change(delivery, ctx, { id, text, customer, orderId, order, intent, ticket: t });
 }
 
-async function findDuplicate(ctx, id, orderId, customer, intent) {
-  let ids = [];
-  try { ids = (await ctx.call('helpdesk_search', { query: orderId })).ticket_ids || []; } catch (e) { return null; }
+const idNum = x => Number(String(x).replace(/\D/g, '')) || 0;
+/** Order lines the text names (keywords only). */
+function keywordHits(ctx, order, text) {
+  const tl = norm(text);
+  return ctx.items.of(order).filter(l => { const n = norm(ctx.items.name(l)); return n && (tl.includes(n) || n.split(/\W+/).filter(w => w.length > 3).some(w => tl.includes(w))); });
+}
+/** R2/R3: an earlier ticket from the same customer about the same order, issue type and items; null when unsure. */
+async function findDuplicate(ctx, id, orderId, customer, intent, text, order) {
+  const ids = new Set();
+  for (const q of [orderId, customer]) {
+    if (!q) continue;
+    try { for (const o of (await ctx.call('helpdesk_search', { query: q })).ticket_ids || []) ids.add(o); } catch (e) { /* keep going */ }
+  }
+  const mine = keywordHits(ctx, order, text).map(l => norm(ctx.items.name(l)));
   const cands = [];
   for (const o of ids) {
     if (o === id) continue;
-    const c = ctx.state.get(`case:${o}`);
-    if (c && c.order === orderId && c.intent === intent && (!c.customer || !customer || c.customer === customer)) cands.push(o);
+    let tr;
+    try { tr = await ctx.call('helpdesk_get_ticket', { ticket_id: o }); } catch (e) { continue; }
+    const r = rec(tr) || {};
+    if (tr.merged_into || r.merged_into) continue;
+    const oc = r.customer ?? r.customer_id, oo = r.order_id ?? tr.order_id;
+    if (customer && oc && oc !== customer) continue;
+    if (orderId && oo && oo !== orderId) continue;
+    const otext = String(tr.text || r.text || '');
+    const known = ctx.state.get(`case:${o}`);
+    if ((known?.intent || keywordIntent(otext)) !== intent) continue;
+    const mentioned = norm(text).includes(norm(o));
+    if (!mentioned && idNum(o) >= idNum(id)) continue; // only merge into an earlier ticket
+    const theirs = keywordHits(ctx, order, otext).map(l => norm(ctx.items.name(l)));
+    if (mentioned || mine.some(n => theirs.includes(n))) cands.push({ id: o, mentioned, otext });
   }
-  return cands.length === 1 ? cands[0] : null; // ambiguous: keep distinct
+  const best = cands.filter(c => c.mentioned);
+  const pick = best.length === 1 ? best[0] : cands.length === 1 ? cands[0] : null; // ambiguous: keep distinct
+  if (!pick) return null;
+  try { await ctx.effect('teamchat_post', { channel: CARE, text: `Ticket ${id} merged into ${pick.id} (same order ${orderId}, same ${intent} issue). Added information from ${id}: ${String(text).slice(0, 300)} [R2, R3]` }, { key: `merge:note:${id}:${pick.id}` }); } catch (e) { ctx.log('post.failed', {}); }
+  return pick.id;
 }
 
 // ---------- complaints (R13-R18) ----------
@@ -223,11 +293,44 @@ async function complaint(delivery, ctx, c) {
 }
 
 // ---------- subscription / address changes (R4-R12) ----------
+const KNOWN_ALLERGEN_WORDS = {
+  dairy: ['milk', 'cheese', 'cream', 'butter', 'yoghurt', 'yogurt'], milk: ['milk', 'cheese', 'cream', 'butter', 'yoghurt'],
+  egg: ['egg', 'mayonnaise'], gluten: ['wheat', 'barley', 'rye', 'gluten'], wheat: ['wheat'],
+  shellfish: ['prawn', 'shrimp', 'crab', 'lobster', 'shellfish'], fish: ['salmon', 'cod', 'tuna', 'fish'],
+  nut: ['peanut', 'almond', 'walnut', 'cashew', 'hazelnut', 'pistachio', 'nut'], tree: ['almond', 'walnut', 'cashew', 'hazelnut', 'pistachio'],
+};
+const stem = a => norm(a).replace(/s$/, '');
+function allergenWords(a) {
+  const st = stem(a);
+  const extra = Object.entries(KNOWN_ALLERGEN_WORDS).filter(([k]) => st === k || st.split(/\W+/).includes(k)).flatMap(([, v]) => v);
+  return [...new Set([st, ...extra])].filter(Boolean);
+}
+const mentionsAllergen = (textLine, allergens) => allergens.some(a => allergenWords(a).some(w => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(s|es|y)?\\b`, 'i').test(textLine)));
+
+/** R10: look the meal up in the client's policy pages. Returns { found, contains } (contains: declared allergen named near the meal). */
+async function lookupMeal(ctx, meal, allergens) {
+  let pages = [];
+  try { pages = (await ctx.call('policy_list', {})).pages || []; } catch (e) { return { found: false, contains: false }; }
+  const ml = norm(meal);
+  let found = false, contains = false;
+  for (const pg of pages) {
+    let body;
+    try { const r = rec(await ctx.call('policy_read', { page_id: pg.id })); body = typeof r === 'string' ? r : (r.text || r.body || r.content || JSON.stringify(r)); } catch (e) { continue; }
+    for (const line of String(body).split(/\n|(?<=[.;])\s+/)) {
+      if (norm(line).includes(ml)) { found = true; if (mentionsAllergen(line, allergens)) contains = true; }
+    }
+  }
+  return { found, contains };
+}
+
 async function change(delivery, ctx, c) {
   const { id, text, customer, orderId, order, intent, ticket } = c;
   const P = ctx.policy.parameters;
   let subId = ticket.subscription_id || ticket.subscription || order?.subscription_id || order?.subscription;
-  if (!subId) { const m = text.match(/\bsub[-_]?\w+/i); if (m) subId = m[0]; }
+  if (!subId) {
+    const m = text.match(/\bsubscription\s*(?:id|number|no\.?|#)?\s*:?\s*([A-Za-z]{0,3}-?\d[\w-]*)/i) || text.match(/\b(S-?\d+|SUB-?\w*\d\w*)\b/);
+    if (m) subId = m[1];
+  }
   if (intent === 'address') return addressChange(ctx, c);
   if (!subId) return ask(ctx, id, 'nosub', 'Happy to help! Could you share your subscription number so we can find the right one?', 'R1');
   let sub;
@@ -235,57 +338,101 @@ async function change(delivery, ctx, c) {
   const sc = sub.customer ?? sub.customer_id;
   if (sc && customer && sc !== customer) return handoff(ctx, id, 'owner', `subscription ${subId} not owned by ticket customer`, 'R1', null, orderId);
   const st = norm(sub.status);
-  if (/cancel/.test(st) && intent !== 'cancel') return close(ctx, id, 'inactive', 'Your subscription is already cancelled, so there is nothing to change. We would be happy to help you restart any time.', `subscription ${subId} already cancelled, no action`, 'R1');
-  if (intent === 'cancel' && /cancel/.test(st)) return close(ctx, id, 'inactive', 'Your subscription is already cancelled, so there is nothing more to do.', `subscription ${subId} already cancelled`, 'R8');
+  if (/cancel/.test(st)) return close(ctx, id, 'inactive', 'Your subscription is already cancelled, so there is nothing more to change. We would be happy to help you restart any time.', `subscription ${subId} already cancelled, no action`, intent === 'cancel' ? 'R8' : 'R1');
 
+  const dayName = sub.delivery_day || sub.day;
+  const key = cutKey(dayName);
+  if (intent !== 'cancel' && !key) return handoff(ctx, id, 'day', `unsupported delivery day ${dayName}; kitchen operations to review`, 'R4', null, orderId);
   const office = String(customer || '').startsWith(P.office_customer_prefix);
   const needs = [office ? 'office' : 'review'];
-  const dayName = sub.delivery_day || sub.day;
-  const nd = intent === 'cancel' ? null : nextDelivery(ctx, dayName, ctx.now);
-  if (intent !== 'cancel' && !nd) return handoff(ctx, id, 'day', `unsupported delivery day ${dayName}`, 'R4', null, orderId);
-  const base = { ticket: id, order: orderId, sub: subId, customer, needs, ids: {}, day: nd?.day, date: nd && iso(nd.date), week: nd?.week, late: nd?.late };
+  const base = { ticket: id, order: orderId, sub: subId, customer, needs, ids: {} };
 
-  if (intent === 'skip') return startOp(ctx, { ...base, type: 'skip', rules: 'R4, R5, R6, R11, R12' }, `skip:${subId}:${nd.week}`);
-  if (intent === 'cancel') return startOp(ctx, { ...base, type: 'cancel', rules: 'R8, R11, R12' }, `cancel:${subId}`);
+  if (intent === 'cancel') return startOp(ctx, { ...base, type: 'cancel', describe: `Cancel subscription ${subId} for ${customer}`, rules: 'R8, R11, R12' }, `cancel:${subId}`);
+
+  // swap: allergen check comes before anything else (R10)
+  let meal = null;
+  if (intent === 'swap') {
+    const r = await ctx.read({ text, schema: { type: 'object', properties: { meal: { type: ['string', 'null'] } } }, instructions: 'The meal the customer wants to receive instead (the NEW meal they ask for), or null.' });
+    meal = r?.meal && String(r.meal).trim() || null;
+    if (!meal) { const m = text.match(/\b(?:to|with|for|into)\s+(?:the |a |an )?([A-Za-z' -]{3,40}?)(?=\s*(?:[?.,!]|\bthat\b|\bas\b|\bplease\b|$))/i); meal = m?.[1]?.trim() || null; }
+    if (!meal) return ask(ctx, id, 'meal', 'Happy to swap a meal! Which meal would you like instead?', 'R10');
+    const allergens = (sub.allergens || []).map(a => typeof a === 'string' ? a : a.name);
+    const known = ctx.items.of({ meals: sub.available_meals || sub.menu || [] }).find(m => norm(ctx.items.name(m)) === norm(meal));
+    const own = known && (known.allergens || known.contains);
+    const look = await lookupMeal(ctx, meal, allergens);
+    if (mentionsAllergen(meal, allergens) || look.contains || (own && own.some(a => allergens.some(d => stem(d) === stem(a))))) {
+      return close(ctx, id, 'allergen', `Thank you for your message. I am so sorry, but we cannot swap to ${meal} because it contains an allergen declared on your subscription (${allergens.join(', ')}), and keeping you safe comes first. We would be glad to look at another option with you.`, `swap to ${meal} refused: declared allergen (${allergens.join(', ')})`, 'R10');
+    }
+    if (!(own || look.found)) return handoff(ctx, id, 'kitchen', `allergens of ${meal} cannot be established; kitchen review needed before swapping`, 'R10', null, orderId);
+  }
+
+  const named = namedDate(ctx, text, localParts(ctx, ctx.now, P.packing_timezone).date);
+  const nd = nextDelivery(ctx, dayName, ctx.now, named);
+  const gap = await cutoffDiscrepancy(ctx, key);
+  if (gap) return handoff(ctx, id, 'cutoff', `${gap}; kitchen operations to check the ${key} cutoff`, 'R4', null, orderId);
+  if (nd.late && /(too late|already (closed|packed))[^.?!]*(don'?t|do not|never ?mind|forget it|leave it|no need|cancel that)/i.test(text)) {
+    return close(ctx, id, 'toolate', `Thank you for letting us know. The packing list for the ${nd.day} delivery on ${iso(nd.first)} has already closed, so as you asked we have left your box as it is.`, `${intent} not applied: delivery ${iso(nd.first)} closed and customer declined a later week`, 'R4, R5');
+  }
+  const dd = { day: nd.day, date: iso(nd.date), week: nd.week, late: nd.late };
+  const lateNote = nd.late ? ` The packing list for ${iso(nd.first)} had closed, so this applies to the following delivery.` : '';
+  if (intent === 'skip') return startOp(ctx, { ...base, ...dd, type: 'skip', describe: `Skip subscription ${subId} box for the ${nd.day} delivery on ${dd.date} (${dd.week}), ${P.skip_duration} week(s), customer ${customer}.${lateNote}`, rules: 'R4, R5, R6, R11, R12' }, `skip:${subId}:${nd.week}`);
   if (intent === 'pause') {
-    let until = (text.match(/\b(\d{4}-W\d{2})\b/i) || [])[1];
-    if (!until) { const r = await ctx.read({ text, schema: { type: 'object', properties: { until_week: { type: 'string' } } }, instructions: 'The ISO week (YYYY-Www) the customer wants the pause to last until, or null if not stated.' }); until = (r?.until_week || '').match(/^\d{4}-W\d{2}$/i)?.[0]; }
+    let until = (text.match(/\b(\d{4}-?W\d{2})\b/i) || [])[1];
+    if (!until) { const r = await ctx.read({ text, schema: { type: 'object', properties: { until_week: { type: ['string', 'null'] } } }, instructions: 'The ISO week (YYYY-Www) the customer wants the pause to last until, or null if not stated.' }); until = (r?.until_week || '').match(/^\d{4}-?W\d{2}$/i)?.[0]; }
     if (!until) return ask(ctx, id, 'until', 'Happy to pause your box! Until which week would you like it to restart?', 'R7');
-    until = until.toUpperCase();
-    const weeks = [];
-    for (let d = nd.date; weekMonday(isoWeek(d)) < weekMonday(until); d = addD(d, 7)) weeks.push(iso(d));
-    return startOp(ctx, { ...base, type: 'pause', until, deliveries: weeks, rules: 'R4, R5, R7, R11, R12' }, `pause:${subId}:${until}`);
+    until = until.toUpperCase().replace(/^(\d{4})-?W/, '$1-W');
+    const deliveries = [];
+    for (let d = nd.date; weekMonday(isoWeek(d)) < weekMonday(until); d = addD(d, 7)) deliveries.push(iso(d));
+    if (!deliveries.length) return ask(ctx, id, 'until', `Happy to pause your box! Your next delivery is on ${dd.date} (${dd.week}), so could you tell us a later week for the pause to run until?`, 'R7');
+    return startOp(ctx, { ...base, ...dd, type: 'pause', until, deliveries, describe: `Pause subscription ${subId} until week ${until}; deliveries skipped: ${deliveries.join(', ')} (${nd.day}); box resumes in ${until}. Customer ${customer}.${lateNote}`, rules: 'R4, R5, R7, R11, R12' }, `pause:${subId}:${until}`);
   }
   if (intent === 'swap') {
-    const r = await ctx.read({ text, schema: { type: 'object', properties: { meal: { type: 'string' } } }, instructions: 'The meal the customer wants to receive instead (the new meal), or null.' });
-    const meal = r?.meal;
-    if (!meal) return ask(ctx, id, 'meal', 'Happy to swap a meal! Which meal would you like instead?', 'R10');
-    const allergens = (sub.allergens || []).map(a => norm(typeof a === 'string' ? a : a.name));
-    const ml = norm(meal);
-    if (allergens.some(a => a && ml.includes(a.replace(/s$/, '')))) return close(ctx, id, 'allergen', `I am sorry, we cannot swap to ${meal} because it contains an allergen declared on your subscription. We are happy to look at another option with you.`, `swap to ${meal} refused: declared allergen`, 'R10');
-    const known = ctx.items.of({ meals: sub.available_meals || sub.menu || [] }).find(m => norm(ctx.items.name(m)) === ml);
-    const ma = known && (known.allergens || known.contains);
-    if (!ma) return handoff(ctx, id, 'kitchen', `allergens of ${meal} cannot be established; kitchen review needed`, 'R10', null, orderId);
-    if (ma.map(norm).some(a => allergens.includes(a))) return close(ctx, id, 'allergen', `I am sorry, ${meal} contains an allergen declared on your subscription, so we cannot swap to it.`, `swap to ${meal} refused: declared allergen`, 'R10');
-    if (nd.late) return handoff(ctx, id, 'late', `late swap to ${meal} for ${nd.week}: tool targets next box only, kitchen review`, 'R4, R5, R10', `Thanks! The packing list for this week has closed, so your swap would apply to the delivery on ${iso(nd.date)}. Our team will confirm it with the kitchen.`, orderId);
-    return startOp(ctx, { ...base, type: 'swap', meal, rules: 'R4, R5, R10, R11, R12' }, `swap:${subId}:${ml}`);
+    if (nd.late) return handoff(ctx, id, 'late', `late swap to ${meal}: ${nd.first ? iso(nd.first) : ''} packing closed, the tool changes the next box only; kitchen review for the ${dd.date} delivery`, 'R4, R5, R10', `Thanks! The packing list for the ${iso(nd.first)} delivery has closed, so your swap would apply to the delivery on ${dd.date}. Our team will confirm it with the kitchen and come back to you.`, orderId);
+    return startOp(ctx, { ...base, ...dd, type: 'swap', meal, describe: `Swap meal to ${meal} in subscription ${subId}, ${nd.day} delivery on ${dd.date}; allergens checked. Customer ${customer}.`, rules: 'R4, R5, R10, R11, R12' }, `swap:${subId}:${norm(meal)}`);
   }
   return null;
 }
 
+const dateOf = v => { const m = String(v || '').match(/(\d{4})-(\d{2})-(\d{2})/); return m ? utc(+m[1], +m[2], +m[3]) : null; };
+const orderDate = o => dateOf(o.delivery_date || o.delivers_on || o.deliver_on || o.delivered_at || o.delivered_on || o.delivery);
+
 async function addressChange(ctx, c) {
   const { id, text, customer, orderId, order } = c;
   const P = ctx.policy.parameters;
-  if (!order) return ask(ctx, id, 'noorder', 'Happy to help! Could you share your order number?', 'R9');
+  if (!order) return ask(ctx, id, 'noorder', 'Happy to help! Could you share your order number?', 'R1, R9');
   let address = null;
-  const r = await ctx.read({ text, schema: { type: 'object', properties: { address: { type: 'string' } } }, instructions: 'The complete new delivery address, or null.' });
-  address = r?.address || (text.match(/address[^:]*:\s*(.+)/i) || [])[1] || null;
-  if (!address) return ask(ctx, id, 'addr', 'Happy to update that! What is the full new delivery address?', 'R9');
-  const dayName = order.delivery_day || (order.delivered_at ? wd(utc(...String(order.delivered_at).slice(0, 10).split('-').map(Number))) : null);
-  const nd = dayName ? nextDelivery(ctx, dayName, ctx.now) : null;
-  if (nd?.late) return handoff(ctx, id, 'late', `late address change to "${address}" for order ${orderId}; following delivery needs a verified order`, 'R4, R5, R9', `Thanks! The packing list for this week has closed, so the new address cannot apply to it. Our team will confirm the change for the delivery on ${iso(nd.date)}.`, orderId);
+  const r = await ctx.read({ text, schema: { type: 'object', properties: { address: { type: ['string', 'null'] } } }, instructions: 'The complete new delivery address the customer wants, or null.' });
+  address = r?.address || (text.match(/\b(?:to|at)\s+(\d[^?!]*?)(?=\s*(?:[?!]|\.\s|\.$|$|\s[Ii]f\b|\s[Pp]lease\b))/) || [])[1] || (text.match(/address[^:]*:\s*(.+)/i) || [])[1] || null;
+  address = address && address.trim();
+  if (!address || address.length < 10 || !/\d/.test(address)) return ask(ctx, id, 'addr', 'Happy to update that! What is the full new delivery address, including the street, town and postcode?', 'R9');
+  const today = localParts(ctx, ctx.now, P.packing_timezone).date;
+  const od = orderDate(order);
+  if (!od) return handoff(ctx, id, 'nodate', `delivery date of order ${orderId} unknown`, 'R9', null, orderId);
+  if (od < today) return handoff(ctx, id, 'past', `order ${orderId} was due ${iso(od)}, already delivered; address change needs customer care`, 'R5, R9', null, orderId);
+  const key = cutKey(wd(od));
+  if (!key) return handoff(ctx, id, 'day', `order ${orderId} delivery day ${wd(od)} unsupported; kitchen operations to review`, 'R4, R9', null, orderId);
+  const gap = await cutoffDiscrepancy(ctx, key);
+  if (gap) return handoff(ctx, id, 'cutoff', `${gap}; kitchen operations to check`, 'R4, R9', null, orderId);
+  let target = orderId, targetDate = od, note = '';
+  if (closedFor(ctx, key, od, ctx.now)) {
+    const want = addD(od, 7 * (P.late_change_offset || 1));
+    let found = null;
+    let ids = [];
+    try { ids = (await ctx.call('orders_search', { customer })).order_ids || []; } catch (e) { ids = []; }
+    const inText = ids.filter(o => o !== orderId && text.includes(o));
+    for (const o of [...inText, ...ids.filter(o => o !== orderId && !inText.includes(o))]) {
+      let ord; try { ord = rec(await ctx.call('orders_get', { order_id: o })); } catch (e) { continue; }
+      const oc = ord.customer ?? ord.customer_id;
+      if (oc && oc !== customer) continue;
+      const d = orderDate(ord);
+      if (d && +d === +want) { found = o; break; }
+    }
+    if (!found) return handoff(ctx, id, 'late', `address change "${address}" for order ${orderId} arrived after the ${iso(od)} cutoff and no verified order exists for ${iso(want)}; kept for kitchen review`, 'R4, R5, R9', `Thanks! The packing list for the ${iso(od)} delivery has closed, so the new address cannot apply to it. We will check the delivery on ${iso(want)} with the kitchen and come back to you.`, orderId);
+    target = found; targetDate = want;
+    note = ` The packing list for ${iso(od)} had closed, so it applies to the following delivery, order ${found} on ${iso(want)}.`;
+  }
   const office = String(customer || '').startsWith(P.office_customer_prefix);
-  return startOp(ctx, { type: 'address', ticket: id, order: orderId, address, customer, needs: office ? ['office'] : [], ids: {}, date: nd && iso(nd.date), rules: 'R4, R5, R9, R12' }, `address:${orderId}:${norm(address)}`);
+  return startOp(ctx, { type: 'address', ticket: id, order: target, address, customer, needs: office ? ['office'] : [], ids: {}, day: wd(targetDate).slice(0, 3), date: iso(targetDate), describe: `Change delivery address of order ${target} (delivery ${iso(targetDate)}) to ${address}. Customer ${customer}.${note}`, note, rules: 'R4, R5, R9, R12' }, `address:${target}:${norm(address)}`);
 }
 
 // ---------- operations and approvals (R19) ----------
@@ -303,7 +450,7 @@ async function startOp(ctx, op, opKey) {
     const ch = CHANNEL(ctx)[kind];
     const { approvalId } = await requestApproval(ctx, {
       tool: 'teamchat_request_approval',
-      args: { channel: String(ch).replace(/^#/, ''), subject: op.ticket, amount: ctx.money.toWorld(amountCents), reason: `${op.type} ${op.reason || op.sub || op.order} (${kind})` },
+      args: { channel: String(ch).replace(/^#/, ''), subject: op.ticket, amount: ctx.money.toWorld(amountCents), reason: `${op.describe || `${op.type} ${op.reason || op.sub || op.order}`} (${kind} approval, ${op.rules})` },
       key: `approval:${op.ticket}:${opKey}:${kind}`, subject: op.ticket, operation: op.type, amountCents, meta: { ticket: op.ticket, kind },
     });
     op.ids[kind] = approvalId;
@@ -311,7 +458,7 @@ async function startOp(ctx, op, opKey) {
   }
   ctx.state.set(`op:${op.ticket}`, op);
   if (op.needs.some(k => !(op.decisions || {})[k])) {
-    await say(ctx, op.ticket, 'pending', `Thanks for getting in touch! Your request is with our team for approval and we will confirm the outcome as soon as we can.`);
+    await say(ctx, op.ticket, 'pending', `Thanks for getting in touch! Your request${op.date ? ` for the delivery on ${op.date}` : ''} is with our team for approval and we will confirm the outcome as soon as we can.`);
     await status(ctx, op.ticket, 'pending', 'approval');
     return { status: 'deferred', summary: `Waiting for approval (${op.needs.join(', ')}) for ${op.type} (${op.rules}, R19)` };
   }
@@ -332,6 +479,7 @@ async function settle(ctx, info, ok) {
   const ticket = info.meta.ticket, kind = info.meta.kind;
   return ctx.lock(`ticket:${ticket}`, async () => {
     const op = ctx.state.get(`op:${ticket}`);
+    if (op && ctx.state.get(`done:${ticket}`)) return { status: 'handled', summary: `Approval ${info.approvalId} repeated; ${op.type} already completed, nothing repeated (R19)` };
     if (!op) return { status: 'handled', summary: `Approval ${info.approvalId} matches no recorded operation; sent to accounts (R19)` };
     op.decisions = op.decisions || {};
     if (!op.decisions[kind]) op.decisions[kind] = ok ? 'approved' : 'rejected';
@@ -352,6 +500,11 @@ async function settle(ctx, info, ok) {
 
 async function execute(ctx, op) {
   const t = op.ticket;
+  if (['skip', 'pause', 'swap', 'address'].includes(op.type) && op.date && !ctx.state.get(`started:${op.key}`)) {
+    const dd = dateOf(op.date), k = cutKey(op.day);
+    if (k && dd && closedFor(ctx, k, dd, ctx.now)) return handoff(ctx, t, 'closed', `${op.type} approved but the packing list for ${op.date} has closed meanwhile; kitchen review`, `${op.rules}, R19`, `Thanks for your patience! The packing list for the ${op.date} delivery closed before we could apply your change, so our team will confirm the right delivery with the kitchen and come back to you.`, op.order);
+  }
+  ctx.state.set(`started:${op.key}`, true);
   const ap = op.ids.accounts || op.ids.review || op.ids.office;
   const aOpts = ap ? { approvalId: ap } : {};
   const once = (tool, args, key) => ctx.effect(tool, args, { key, ...aOpts });
@@ -360,7 +513,7 @@ async function execute(ctx, op) {
     await once('subscription_skip', { subscription_id: op.sub, week: op.week }, `skip:${op.sub}:${op.week}`);
     recordChange(ctx, { id: `skip:${op.sub}:${op.week}`, kind: 'skip', date: op.date, day: op.day });
     const w = op.late ? ' (the packing list for this week had closed, so it applies to the following delivery)' : '';
-    return finish(ctx, op, `Your box for the ${op.day} delivery on ${op.date} (${op.week}) is skipped${w}.`, `skip ${op.sub} ${op.week} on ${op.date}`);
+    return finish(ctx, op, `Your box for the ${op.day} delivery on ${op.date} (${op.week}) is skipped for ${ctx.policy.parameters.skip_duration} week${w}.`, `skip ${op.sub} ${op.week} on ${op.date}`);
   }
   if (op.type === 'pause') {
     await once('subscription_pause', { subscription_id: op.sub, until_week: op.until }, `pause:${op.sub}:${op.until}`);
@@ -378,7 +531,7 @@ async function execute(ctx, op) {
   }
   if (op.type === 'address') {
     await once('orders_update_address', { order_id: op.order, address: op.address }, `address:${op.order}:${norm(op.address)}`);
-    return finish(ctx, op, `Your delivery address is updated to ${op.address}.`, `address ${op.order}`);
+    return finish(ctx, op, `Your delivery address is updated to ${op.address} for order ${op.order} (delivery on ${op.date}).${op.note || ''}`, `address ${op.order}`);
   }
   // money: recheck balance right before paying
   const pay = rec(await ctx.call('payments_get', { order_id: op.order }));
